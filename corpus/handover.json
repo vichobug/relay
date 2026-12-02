@@ -1,0 +1,8 @@
+{
+  "leaver": "V. Santos",
+  "successor": "J. Doe",
+  "manager": "A. Rivera",
+  "last_day": "2026-12-18",
+  "workstreams": ["meter ingest", "capacity", "snow loss"],
+  "slack_channels": ["data-team"]
+}

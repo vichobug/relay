@@ -1,0 +1,4 @@
+id,title,author,created,body
+DATA-201,Negative kWh reads from vendor,V. Santos,2024-04-02,"Vendor sends negative kWh when a meter resets. Filter kwh >= 0 in stg_meter_reads; confirmed with vendor support."
+DATA-214,Capacity dashboard numbers look high,A. Rivera,2024-05-10,"Finance flagged capacity totals as too high for May. Can someone look?"
+DATA-230,Add snow loss model,V. Santos,2024-11-04,"Build fct_snow_loss joining daily meter totals to weather snow depth."

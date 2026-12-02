@@ -1,0 +1,8 @@
+anthropic>=2.14
+sqlglot>=30
+nbformat>=5.10
+networkx>=3.3
+numpy>=2.0
+rank-bm25>=0.2.2
+streamlit>=1.37
+pytest>=8
