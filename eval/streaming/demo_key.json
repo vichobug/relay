@@ -1,0 +1,88 @@
+{
+ "_note": "DEMO ANSWER KEY, written by the builder who also wrote the gap rules. Use for the demo (paste 'why' as the leaver's answers) and for smoke checks. NOT valid for reporting Goal 2/3 scores; that needs a test set written by someone who does not build modules 2 or 7. Relay code must never read this folder.",
+ "gaps": [
+  {
+   "id": "ST-01",
+   "path": "repo/models/stg_listens.sql",
+   "lines": 11,
+   "what": "only ios, android and web plays kept",
+   "why": "Smart-TV and car apps send every play event twice. We drop them until the vendor fixes it, otherwise their users look like super-listeners."
+  },
+  {
+   "id": "ST-02",
+   "path": "repo/models/fct_listener_features.sql",
+   "lines": 4,
+   "what": "features start 2025-06-01",
+   "why": "The app redesign shipped June 1, 2025 and changed how plays are logged. Older events are not comparable."
+  },
+  {
+   "id": "ST-03",
+   "path": "repo/models/fct_listener_features.sql",
+   "lines": 15,
+   "what": "users with fewer than 3 plays dropped",
+   "why": "With fewer than 3 plays there is not enough signal and the model's predictions for those users were basically random."
+  },
+  {
+   "id": "ST-04",
+   "path": "repo/models/fct_churn_labels.sql",
+   "lines": 6,
+   "what": "churn = 30+ days without listening",
+   "why": "Billing is monthly, so 30 days inactive means they skipped a full cycle. Finance uses the same definition."
+  },
+  {
+   "id": "ST-05",
+   "path": "repo/models/fct_churn_labels.sql",
+   "lines": 9,
+   "what": "family child profiles excluded",
+   "why": "Child profiles on a family plan can't cancel on their own; they leave when the parent cancels, so counting them double-counts churn."
+  },
+  {
+   "id": "ST-06",
+   "path": "repo/dags/weekly_retrain.py",
+   "lines": 18,
+   "what": "retrain fails below AUC 0.72",
+   "why": "Below 0.72 the model ranked customers worse than the retention team's old rule of thumb, so the job fails instead of publishing bad scores."
+  },
+  {
+   "id": "ST-07",
+   "path": "repo/dags/weekly_retrain.py",
+   "lines": 19,
+   "what": "publishes the top 10% riskiest users",
+   "why": "Retention only has budget to send discount offers to about 10% of subscribers each week."
+  },
+  {
+   "id": "ST-08",
+   "path": "notebooks/churn_model_eval.ipynb",
+   "lines": "cell5",
+   "what": "high risk = churn_prob above 0.6",
+   "why": "We agreed 0.6 with the retention team; above that, a discount offer paid for itself in the spring test."
+  }
+ ],
+ "documented_controls": [
+  {
+   "path": "repo/models/stg_listens.sql",
+   "lines": 10,
+   "what": "plays under 30 seconds dropped",
+   "explained_by": "ticket:TEMPO-112"
+  },
+  {
+   "path": "repo/models/fct_churn_labels.sql",
+   "lines": 10,
+   "what": "US only",
+   "explained_by": "ticket:TEMPO-140"
+  },
+  {
+   "path": "notebooks/churn_model_eval.ipynb",
+   "lines": "cell4",
+   "what": "student plans dropped",
+   "explained_by": "markdown cell 3"
+  }
+ ],
+ "demo_questions": [
+  "Why does the model skip users with very few plays?",
+  "Why are smart TV listeners missing from the data?",
+  "How does Relay decide someone has churned?",
+  "Why did the retrain job fail this week?",
+  "What is our music licensing budget?"
+ ]
+}

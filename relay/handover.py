@@ -155,9 +155,10 @@ def _find_line(chunk: dict, pattern: str) -> int | None:
 
 def _model_for(workstream: str, models: list[str]) -> str | None:
     words = set(re.findall(r"\w+", workstream.lower()))
-    scored = [(len(words & set(m.lower().split("_"))), m) for m in models]
-    best = max(scored, default=(0, None))
-    return best[1] if best[0] else None
+    # most shared words wins; on a tie, the name with fewer extra words (stg_bookings over rpt_weekly_bookings)
+    scored = [(len(words & set(m.lower().split("_"))), -len(m.split("_")), m) for m in models]
+    best = max(scored, default=(0, 0, None))
+    return best[2] if best[0] else None
 
 
 def write_package(state: dict, chunks: list[dict], graph: dict, answers: list[dict], open_gaps: list[dict]) -> dict:

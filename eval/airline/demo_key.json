@@ -1,0 +1,95 @@
+{
+ "_note": "DEMO ANSWER KEY, written by the builder who also wrote the gap rules. Use for the demo (paste 'why' as the leaver's answers) and for smoke checks. NOT valid for reporting Goal 2/3 scores; that needs a test set written by someone who does not build modules 2 or 7. Relay code must never read this folder.",
+ "gaps": [
+  {
+   "id": "AI-01",
+   "path": "repo/models/stg_bookings.sql",
+   "lines": 14,
+   "what": "$0 fares excluded",
+   "why": "Zero-dollar fares are award tickets bought with miles and staff travel. Loyalty reports them separately, so they would inflate bookings and drag down average fare."
+  },
+  {
+   "id": "AI-02",
+   "path": "repo/models/rpt_weekly_bookings.sql",
+   "lines": 7,
+   "what": "group desk bookings excluded from weekly report",
+   "why": "Group bookings (school trips, sports teams) are contract-priced and booked months ahead. They swamp the weekly trend, so sales reports them separately; that is also why finance's revenue number is higher."
+  },
+  {
+   "id": "AI-03",
+   "path": "repo/models/rpt_weekly_bookings.sql",
+   "lines": 8,
+   "what": "report starts 2024-01-08",
+   "why": "The new booking system went live January 8, 2024. Earlier data is in the old system with different channel codes."
+  },
+  {
+   "id": "AI-04",
+   "path": "repo/models/fct_route_revenue.sql",
+   "lines": 12,
+   "what": "route underperforming below 65% load factor",
+   "why": "65% is finance's break-even load factor for our aircraft. Below it the route loses money."
+  },
+  {
+   "id": "AI-05",
+   "path": "repo/models/fct_route_revenue.sql",
+   "lines": 16,
+   "what": "Miami routes excluded",
+   "why": "Miami flights are run by our codeshare partner. Revenue is split with them and reported in the partner report, not here."
+  },
+  {
+   "id": "AI-06",
+   "path": "repo/models/fct_loyalty_segments.sql",
+   "lines": 8,
+   "what": "frequent = 6+ trips a year",
+   "why": "Marketing defines a frequent flyer as roughly one round trip every two months, which is 6 trips in 12 months."
+  },
+  {
+   "id": "AI-07",
+   "path": "repo/models/fct_loyalty_segments.sql",
+   "lines": 13,
+   "what": "travel agent bookings excluded from segments",
+   "why": "Travel agents often enter their own email instead of the passenger's, so we can't email those customers and they would pollute the campaign lists."
+  },
+  {
+   "id": "AI-08",
+   "path": "repo/dags/weekly_report.py",
+   "lines": 19,
+   "what": "leadership email shows 8 weeks",
+   "why": "Leadership wants two months of trend, and the email chart template fits 8 columns."
+  },
+  {
+   "id": "AI-09",
+   "path": "notebooks/campaign_roi.ipynb",
+   "lines": "cell5",
+   "what": "promo measured on app bookings only",
+   "why": "The spring promo code only worked in the mobile app, so only app bookings could have been affected."
+  }
+ ],
+ "documented_controls": [
+  {
+   "path": "repo/models/stg_bookings.sql",
+   "lines": 13,
+   "what": "cancelled bookings excluded",
+   "explained_by": "inline comment"
+  },
+  {
+   "path": "repo/models/fct_loyalty_segments.sql",
+   "lines": 7,
+   "what": "gold = $2,500+ spend",
+   "explained_by": "ticket:COM-210"
+  },
+  {
+   "path": "notebooks/campaign_roi.ipynb",
+   "lines": "cell4",
+   "what": "Easter week removed from baseline",
+   "explained_by": "markdown cell 3"
+  }
+ ],
+ "demo_questions": [
+  "Why doesn't our weekly revenue match finance's number?",
+  "Why is Miami missing from route revenue?",
+  "What makes a route underperforming?",
+  "How much do you have to spend to be a gold customer?",
+  "What is the checked baggage fee?"
+ ]
+}

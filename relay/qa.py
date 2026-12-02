@@ -26,7 +26,8 @@ _STOP = set("""a an the is are was were be been of to in on for and or but with 
 these those what why how when where who which does do did can could should would will not no any there here
 i we you they he she me my our your their about into than then so if""".split())
 
-MIN_COVERAGE = 0.4   # share of the question's content words found in the best source
+MIN_COVERAGE = 0.4         # offline: share of the question's content words a source must contain
+MIN_COVERAGE_ONLINE = 0.2  # online: looser gate; the LLM decides answerability and the citation checker verifies
 TOP_K = 5
 
 
@@ -35,14 +36,23 @@ _EXPAND = {"when": ["schedule"], "often": ["schedule"], "time": ["schedule"], "f
            "fails": ["retries"], "retry": ["retries"], "source": ["from"], "comes": ["from"]}
 
 
+def _stem(t: str) -> str:
+    """Very light stemming so 'fails'/'fail' and 'plays'/'play' match. Embeddings will replace this."""
+    if len(t) > 4 and t.endswith("ing"):
+        return t[:-3]
+    if len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
+        return t[:-1]
+    return t
+
+
 def tokens(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", text.lower()) if t not in _STOP]
+    return [_stem(t) for t in re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", text.lower()) if t not in _STOP]
 
 
 def query_tokens(question: str) -> list[str]:
     raw = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", question.lower())
     # expansions count double: they encode what the question word is really asking for
-    return tokens(question) + [e for t in raw for e in _EXPAND.get(t, []) for _ in range(2)]
+    return tokens(question) + [_stem(e) for t in raw for e in _EXPAND.get(t, []) for _ in range(2)]
 
 
 @dataclass
@@ -175,13 +185,14 @@ class QA:
         start = time.monotonic()
         q_id = "Q-" + uuid.uuid4().hex[:6]
         hits = self.vault.retrieve(question)
-        relevant = [s for s, cov in hits if cov >= MIN_COVERAGE]
+        online = llm.available()
+        relevant = [s for s, cov in hits if cov >= (MIN_COVERAGE_ONLINE if online else MIN_COVERAGE)]
         retrieved_ids = [s.id for s, _ in hits]
 
         if not relevant:
             ans = Answer(q_id, question, None, [], "", True, retrieved_ids)
-        elif llm.available():
-            ans = self._llm_answer(q_id, question, [s for s, _ in hits])
+        elif online:
+            ans = self._llm_answer(q_id, question, relevant)
         else:
             ans = self._extractive_answer(q_id, question, relevant)
         ans.retrieved = retrieved_ids
@@ -199,7 +210,7 @@ class QA:
                           False)
         top = relevant[0]
         cite = best_line(top, question)
-        line = top.text.splitlines()[int(cite.rsplit(":", 1)[1]) - top.start_line] if cite != top.id else top.text[:300]
+        line = top.text.splitlines()[int(cite.rsplit(":", 1)[1]) - top.start_line] if cite != top.id else " — ".join(top.text[:300].splitlines())
         return Answer(q_id, question, f"Best-matching source line: `{line.strip()}`. Offline mode quotes the source; "
                       "it does not interpret it.", [cite], "low", False)
 

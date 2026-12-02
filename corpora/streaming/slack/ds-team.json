@@ -1,0 +1,6 @@
+[
+  {"ts": "1752580800", "user": "D. Okafor", "text": "Leadership is asking about the July churn spike again, any update?"},
+  {"ts": "1752584400", "user": "M. Chen", "text": "Mostly the July 1 price increase. I'll write it up properly."},
+  {"ts": "1757505600", "user": "M. Chen", "text": "Retrain now runs Monday 3am UTC so scores are ready before the retention standup."},
+  {"ts": "1759406400", "user": "R. Patel", "text": "What's the difference between churn_prob and churned?"}
+]

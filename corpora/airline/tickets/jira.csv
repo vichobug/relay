@@ -1,0 +1,7 @@
+id,title,author,created,body
+COM-201,Group bookings missing from weekly report?,K. Brooks,2024-02-05,"Sales asked why the school and sports team bookings they closed are not in the Monday report."
+COM-210,Gold segment definition,S. Romero,2025-02-11,"Marketing agreed: gold = spend_12m >= 2500 in fct_loyalty_segments. Reviewed with the loyalty program lead."
+COM-215,Add route revenue model,S. Romero,2025-03-02,"Build fct_route_revenue with revenue and load factor per route for the network planning team."
+COM-222,Spring sale ROI,M. Diaz,2025-04-28,"Can analytics measure whether the March promo code campaign paid off?"
+COM-230,Miami numbers look off,K. Brooks,2025-06-03,"Network planning says Miami revenue is missing from fct_route_revenue. Is this expected?"
+COM-241,Automate the Monday leadership email,S. Romero,2025-07-14,"Send the weekly bookings report to leadership every Monday morning instead of by hand."

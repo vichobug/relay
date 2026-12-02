@@ -79,8 +79,9 @@ def _candidates_for_lines(lines: list[str], kind: str) -> list[tuple[int, str, s
             continue
         if kind == "sql":
             if re.search(r"(?i)\bCASE\b|\bWHEN\b", code) and re.search(_NUM, code):
-                lits = re.findall(rf"(?<![\w.]){_NUM}(?![\w])", code)
-                out.append((n, raw.strip(), "threshold", sorted(set(lits))))
+                lits = set(re.findall(rf"(?<![\w.]){_NUM}(?![\w])", code))
+                lits = (lits - {"0", "1"}) or lits   # 0/1 are flag values, not the thresholds to ask about
+                out.append((n, raw.strip(), "threshold", sorted(lits)))
                 continue
             lits = _literals_in_comparisons(code, _SQL_OP)
             if lits:
@@ -103,7 +104,7 @@ def _candidates_for_lines(lines: list[str], kind: str) -> list[tuple[int, str, s
 def _mentions_all(text: str, literals: list[str]) -> bool:
     for lit in literals:
         bare = lit.strip("'\"")
-        if not re.search(rf"(?<![\w.]){re.escape(bare)}(?![\w])", text):
+        if not re.search(rf"(?<![\w.]){re.escape(bare)}(?![\w])", text, re.I):
             return False
     return True
 

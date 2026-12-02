@@ -8,21 +8,32 @@ from relay.gaps import INTERVIEW_BUDGET_MIN, Gap, plan_interview
 from relay.handover import Handover
 from relay.qa import Source, check_citations
 
-CORPUS = Path(__file__).parent.parent / "corpus"
+CORPORA = Path(__file__).parent.parent / "corpora"
 
 
 @pytest.fixture
 def h(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: False)  # tests never call the API
     ho = Handover(tmp_path)
-    ho.setup(CORPUS)
+    ho.setup(CORPORA / "airline")
     return ho
 
 
 def test_documented_logic_is_not_flagged(h):
     flagged = {g["citation"] for g in h.state["gaps"]}
-    assert "repo/models/stg_meter_reads.sql:9" not in flagged      # kwh >= 0, explained by ticket DATA-201
-    assert "notebooks/snow_loss_eda.ipynb:cell5" not in flagged    # sites 3 and 9, explained by markdown above
+    assert "repo/models/stg_bookings.sql:13" not in flagged        # cancelled: inline comment
+    assert "repo/models/fct_loyalty_segments.sql:7" not in flagged  # >= 2500: ticket COM-210
+    assert "notebooks/campaign_roi.ipynb:cell4" not in flagged      # Easter week: markdown cell above
+    assert "repo/models/fct_route_revenue.sql:16" in flagged        # 'MIA': nothing explains it
+
+
+def test_both_corpora_run_end_to_end(tmp_path, monkeypatch):  # Goal 1, offline
+    monkeypatch.setattr(llm, "available", lambda: False)
+    for name in ("streaming", "airline"):
+        ho = Handover(tmp_path / name)
+        st = ho.setup(CORPORA / name)
+        assert st["gaps"] and st["plan"] and len(ho.package()) >= 4
+        assert sum(1 for k in ho.package() if k.startswith("runbook:")) == len(st["context"]["workstreams"])
 
 
 def test_every_gap_has_one_question_and_a_citation(h):  # R-BURD-02
@@ -45,23 +56,23 @@ def test_vague_answer_gets_one_follow_up_then_partial(h):
 
 
 def test_answer_cites_leaver_and_labels_it(h):  # R-GRND-01, R-GRND-04
-    gid = next(g["gap_id"] for g in h.state["gaps"] if "17" in g["snippet"])
-    h.record_answer(gid, "Site 17's meter double-counts; finance asked us to drop it until the meter is replaced.")
-    ans = h.qa().ask("Why are capacity numbers missing site 17?")
+    gid = next(g["gap_id"] for g in h.state["gaps"] if "'MIA'" in g["snippet"])
+    h.record_answer(gid, "Miami flights are run by our codeshare partner, so revenue is reported in the partner report.")
+    ans = h.qa().ask("Why is Miami missing from route revenue?")
     assert not ans.escalated
-    assert f"interview:{gid}" in ans.sources and "repo/models/fct_capacity.sql:3" in ans.sources
+    assert f"interview:{gid}" in ans.sources and "repo/models/fct_route_revenue.sql:16" in ans.sources
     assert "leaver's account" in ans.answer
 
 
 def test_unanswerable_question_escalates_instead_of_guessing(h):  # R-GRND-02
-    ans = h.qa().ask("What is the weather API rate limit?")
+    ans = h.qa().ask("What is the checked baggage fee?")
     assert ans.escalated and ans.answer is None and not ans.sources
 
 
 def test_escalation_answer_becomes_a_source(h):  # step 8
-    rec = h.escalate("Q-1", "What is the weather API rate limit?")
-    h.answer_escalation(rec["q_id"], "The weather API allows 500 requests per day per key.")
-    ans = h.qa().ask("What is the weather API rate limit?")
+    rec = h.escalate("Q-1", "What is the checked baggage fee?")
+    h.answer_escalation(rec["q_id"], "The first checked bag is $35; pricing owns it, not analytics.")
+    ans = h.qa().ask("What is the checked baggage fee?")
     assert not ans.escalated and "escalation:Q-1" in ans.sources
 
 
@@ -87,7 +98,7 @@ def test_runbooks_follow_template(h):  # R-UX-02
 
 def test_not_handed_over_without_leaver_review_and_manager_signoff(h):  # R-HUM-01
     for key in h.package():
-        h.review(key, "approved", "A. Rivera")
+        h.review(key, "approved", "K. Brooks")
     assert not h.handed_over()
     h.state["leaver_reviewed"] = True
     assert h.handed_over()

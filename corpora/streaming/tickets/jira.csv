@@ -1,0 +1,6 @@
+id,title,author,created,body
+TEMPO-112,Only count real plays,M. Chen,2025-03-04,"A play counts after 30 seconds (ms_played >= 30000 in stg_listens), the same rule the royalty reports use."
+TEMPO-131,Churn numbers jumped in July,D. Okafor,2025-07-15,"Leadership asked why churn rose in July. Can DS check fct_churn_labels?"
+TEMPO-140,Churn model v1 scope,M. Chen,2025-08-01,"v1 of fct_churn_labels is US only (country = 'US'). International plans launched later with different pricing."
+TEMPO-152,Add weekly retrain job,M. Chen,2025-09-10,"Build a DAG that refreshes listener features, churn labels and the churn model every Monday."
+TEMPO-160,Retention team wants a call list,J. Alvarez,2025-10-02,"Retention would like a weekly list of the subscribers most likely to cancel so they can send offers."

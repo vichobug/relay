@@ -43,6 +43,7 @@ with st.sidebar:
     if ready:
         ctx = h.state["context"]
         st.divider()
+        st.markdown(f"**{ctx.get('company', '')}**  \n{ctx.get('team', '')}")
         st.markdown(f"**Leaver:** {ctx['leaver']}  \n**Successor:** {ctx['successor']}  \n"
                     f"**Manager:** {ctx['manager']}  \n**Last day:** {ctx['last_day']}")
         st.markdown("**Workstreams:** " + ", ".join(ctx["workstreams"]))
@@ -73,13 +74,22 @@ def source_view(citation: str, chunks: list[dict], context: int = 2) -> str | No
 # --------------------------------------------------------------------------- Setup
 if page == "Setup":
     st.header("1 · Setup: ingest and find the gaps")
-    corpus = st.text_input("Corpus folder (repo, notebooks, tickets, Slack export, handover.json)",
-                           str(ROOT / "corpus"))
+    corpora = sorted(d for d in (ROOT / "corpora").iterdir() if (d / "handover.json").exists())
+    meta = {d: json.loads((d / "handover.json").read_text()) for d in corpora}
+    current = h.state.get("corpus", "")
+    corpus = st.selectbox("Which team is handing over?", corpora,
+                          index=next((i for i, d in enumerate(corpora) if str(d) == current), 0),
+                          format_func=lambda d: f"{meta[d].get('team', d.name)} · {meta[d].get('company', '')}")
+    m = meta[corpus]
+    st.caption(f"{m['leaver']} is leaving on {m['last_day']}; {m['successor']} takes over "
+               f"{', '.join(m['workstreams'])}. Relay reads their SQL, scheduled jobs, notebooks, tickets and "
+               f"team chat ({', '.join('#' + c for c in m['slack_channels'])}).")
     if st.button("Run ingest + gap detection", type="primary"):
         if ready and h.state.get("answers"):
             st.info("Starting a new handover replaces the current interview answers and reviews.")
         with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
             h.setup(Path(corpus))
+        st.session_state.pop("chat", None)
         st.rerun()
 
     if ready:
@@ -211,7 +221,7 @@ elif page == "Ask Relay":
         with st.chat_message(turn["role"]):
             st.markdown(turn["md"], unsafe_allow_html=True)
 
-    q = st.chat_input("e.g. Why are capacity numbers missing site 17?")
+    q = st.chat_input("Ask about any pipeline, report or number the leaver owned")
     if q:
         st.session_state.chat.append({"role": "user", "md": q})
         ans = h.qa().ask(q)

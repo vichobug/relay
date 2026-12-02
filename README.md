@@ -13,10 +13,10 @@ cp .env.example .env            # then put a real ANTHROPIC_API_KEY in .env (opt
 .venv/bin/streamlit run app.py  # opens http://localhost:8501
 ```
 
-In the app: **Setup** → *Run ingest + gap detection*, then **Interview** (leaver), **Package & sign-off**
+In the app: **Setup** → pick a team → *Run ingest + gap detection*, then **Interview** (leaver), **Package & sign-off**
 (leaver + manager), **Ask Relay** (successor), **Escalations** (owner).
 
-CLI only: `.venv/bin/python -m relay.handover corpus` · Tests: `.venv/bin/python -m pytest -q`
+CLI only: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q`
 
 ## Offline vs online
 
@@ -37,7 +37,18 @@ relay/gaps.py       2  gap detector, 3 interview planner
 relay/handover.py   4  interview, 5 package writer, 6 sign-off, 8 escalation queue, state
 relay/qa.py         7  cited Q&A (BM25 + graph expansion + citation checker), Q&A log
 relay/llm.py        every LLM call, logged; offline when the key is a dummy
-corpus/             synthetic energy-utility data team (what Relay reads)
-eval/               hidden answer key + gold questions (Relay code must never read it)
+corpora/streaming/  Tempo, a music-streaming app's data science team (churn model, listener features)
+corpora/airline/    Bluefin Airways' commercial analytics team (bookings report, route revenue, loyalty)
+eval/<team>/        demo answer keys + demo questions (Relay code must never read eval/)
 out/                generated (gitignored)
 ```
+
+## Demo data
+
+Both teams are fictional and use plain business logic, so a non-technical audience can follow along.
+Each has 8-9 unexplained decisions for Relay to find, 3 decisions that *are* documented (so it should skip them),
+fake secrets to redact, and a private DM it must not read. To demo: run Setup, paste the `why` answers from
+`eval/<team>/demo_key.json` in the Interview, then ask the `demo_questions` on Ask Relay.
+
+The demo keys were written by the same person who wrote the gap rules, so they are **not** a valid test.
+Goal 2/3 scores need a separate test set written by a teammate (see PLAN.md).

@@ -5,12 +5,15 @@ import pytest
 
 from relay.ingest import ingest, parse_dag, parse_sql, redact
 
-CORPUS = Path(__file__).parent.parent / "corpus"
+CORPORA = Path(__file__).parent.parent / "corpora"
+AIRLINE = CORPORA / "airline"
+SECRETS = {"streaming": ["TempoPass2025", "sk-live-4b3c", "xoxb-1234567890"],
+           "airline": ["BluefinSky42", "sk-live-7e6d"]}
 
 
-@pytest.fixture(scope="module")
-def result():
-    return ingest(CORPUS)
+@pytest.fixture(scope="module", params=sorted(SECRETS))
+def corpus(request):
+    return request.param, ingest(CORPORA / request.param)
 
 
 def test_sql_lineage_resolves_dbt_refs_and_ignores_ctes():
@@ -19,11 +22,11 @@ def test_sql_lineage_resolves_dbt_refs_and_ignores_ctes():
 
 
 def test_dag_tasks_schedule_and_fan_out():
-    dag = parse_dag((CORPUS / "repo/dags/daily_load.py").read_text())
-    assert dag["schedule"] == "0 6 * * *"
-    assert ("stg_meter_reads", "fct_capacity") in dag["edges"]
-    assert ("stg_meter_reads", "fct_snow_loss") in dag["edges"]
-    assert dag["tasks"]["fct_capacity"]["builds"] == ["fct_capacity"]
+    dag = parse_dag((AIRLINE / "repo/dags/weekly_report.py").read_text())
+    assert dag["schedule"] == "0 7 * * 1"
+    assert ("stg_bookings", "fct_route_revenue") in dag["edges"]
+    assert ("rpt_weekly_bookings", "email_report") in dag["edges"]
+    assert dag["tasks"]["fct_loyalty_segments"]["builds"] == ["fct_loyalty_segments"]
 
 
 def test_secrets_redacted_without_shifting_lines():  # R-PRIV-01
@@ -33,25 +36,29 @@ def test_secrets_redacted_without_shifting_lines():  # R-PRIV-01
     assert clean.count("\n") == raw.count("\n") and n >= 3
 
 
-def test_no_secret_reaches_stored_chunks(result):  # R-PRIV-01
+def test_no_secret_reaches_stored_chunks(corpus):  # R-PRIV-01
+    name, result = corpus
     blob = json.dumps([c.text for c in result.chunks])
-    assert "Hunter2Secret" not in blob and "sk-live-9f8a" not in blob
+    for secret in SECRETS[name]:
+        assert secret not in blob
 
 
-def test_unlisted_slack_channel_skipped_with_reason(result):  # R-PRIV-04
-    reasons = {s["path"]: s["reason"] for s in result.skipped}
-    assert "R-PRIV-04" in reasons["slack/dm-vsantos-jdoe.json"]
+def test_direct_messages_skipped_with_reason(corpus):  # R-PRIV-04
+    _, result = corpus
+    dms = [s for s in result.skipped if "/dm-" in s["path"]]
+    assert dms and all("R-PRIV-04" in s["reason"] for s in dms)
     assert not any("lunch" in c.text for c in result.chunks)
 
 
-def test_binary_files_skipped_not_dropped(result):
-    assert any(s["path"].endswith("logo.png") for s in result.skipped)
+def test_binary_files_skipped_not_dropped():
+    assert any(s["path"].endswith("logo.png") for s in ingest(AIRLINE).skipped)
 
 
-def test_graph_connects_ticket_to_model(result):
-    assert result.graph.has_edge("ticket:DATA-201", "table:stg_meter_reads")
+def test_graph_connects_ticket_to_model():
+    assert ingest(AIRLINE).graph.has_edge("ticket:COM-210", "table:fct_loyalty_segments")
 
 
-def test_citation_ids_are_unique(result):
+def test_citation_ids_are_unique(corpus):
+    _, result = corpus
     ids = [c.id for c in result.chunks]
     assert len(ids) == len(set(ids))

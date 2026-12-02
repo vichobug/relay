@@ -1,0 +1,10 @@
+{
+  "team": "Commercial analytics team",
+  "company": "Bluefin Airways (regional airline)",
+  "leaver": "S. Romero",
+  "successor": "T. Nguyen",
+  "manager": "K. Brooks",
+  "last_day": "2026-12-18",
+  "workstreams": ["bookings staging", "weekly bookings report", "route revenue", "loyalty segments"],
+  "slack_channels": ["commercial-analytics"]
+}

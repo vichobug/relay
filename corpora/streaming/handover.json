@@ -1,0 +1,10 @@
+{
+  "team": "Data science team",
+  "company": "Tempo (music streaming app)",
+  "leaver": "M. Chen",
+  "successor": "R. Patel",
+  "manager": "D. Okafor",
+  "last_day": "2026-12-18",
+  "workstreams": ["listens staging", "listener features", "churn model"],
+  "slack_channels": ["ds-team"]
+}
