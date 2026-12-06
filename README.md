@@ -7,15 +7,23 @@ answer cites its source.
 
 ## Run it
 
+Relay is a website. Its Python runs **inside the browser** (Pyodide), so there is no server: the code you
+analyze never leaves your computer.
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/streamlit run app.py  # opens http://localhost:8501
+.venv/bin/python web/build.py                       # builds web/site/ (~19 MB, works offline after)
+python3 -m http.server -d web/site 8000             # open http://localhost:8000
 ```
 
-In the app: **Setup** → pick a team (or paste a GitHub link / upload a .zip), choose *Demo · 2 min* or *Full · up to 45 min* → *Run ingest + gap detection*, then **Interview** (leaver), **Package & sign-off**
-(leaver + manager), **Ask Relay** (successor), **Escalations** (owner).
+Steps in the app: **Setup** (pick a demo team, paste a public GitHub link or upload a .zip; choose *Demo · 2 min*
+or *Full · up to 45 min*) → **Interview** (leaver) → **Package** (leaver check + manager sign-off) →
+**Ask Relay** (successor) → **Escalations** (owner). Progress is saved in the browser (IndexedDB).
 
-CLI only: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q` · Scores: `.venv/bin/python -m eval.score` (see `eval/test_set/README.md`) · Demo script: `docs/DEMO.md`
+To deploy, upload `web/site/` to any static host (GitHub Pages, Netlify, Cloudflare Pages).
+
+CLI: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q` ·
+Scores: `.venv/bin/python -m eval.score` (see `eval/test_set/README.md`)
 
 ## Fully rule-based
 
@@ -32,7 +40,9 @@ When nothing relevant is found, Relay says "I don't know" and escalates instead 
 ## Layout
 
 ```
-app.py              Streamlit UI (one page per role)
+web/src/            the website (index.html, app.js, style.css); web/build.py bundles it into web/site/
+relay/web.py        JSON API the website calls (runs in the browser)
+relay/notebook.py   reads .ipynb files
 relay/ingest.py     1  ingest & parse -> work graph, citable chunks, skipped list
 relay/gaps.py       2  gap detector, 3 interview planner
 relay/handover.py   4  interview, 5 package writer, 6 sign-off, 8 escalation queue, state

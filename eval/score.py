@@ -109,9 +109,8 @@ def locate(corpus: Path, file: str, code: str) -> list[Loc]:
         raise KeyError(f"no code given for {file}")
     out = []
     if p.suffix == ".ipynb":
-        import nbformat
-        nb = nbformat.read(p, as_version=4)
-        for i, cell in enumerate(nb.cells, start=1):
+        from relay.notebook import read_cells
+        for i, cell in enumerate(read_cells(p), start=1):
             if want in _norm(cell.source):
                 out.append(Loc(rel, cell=i))
     else:

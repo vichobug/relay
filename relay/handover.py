@@ -409,7 +409,7 @@ def main() -> None:
     st = Handover(args.out).setup(args.corpus)
     print(f"gaps: {len(st['gaps'])}  interview: {len(st['plan'])} questions "
           f"({len(st['plan']) * 3} min)  overflow: {len(st['overflow'])}  skipped files: {len(st['skipped'])}")
-    print(f"next: streamlit run app.py")
+    print("next: python web/build.py, then python -m http.server -d web/site 8000")
 
 
 if __name__ == "__main__":

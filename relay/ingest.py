@@ -22,10 +22,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-import nbformat
 import networkx as nx
 import sqlglot
 from sqlglot import exp
+
+from relay.notebook import NotebookError, read_cells
 
 MAX_BYTES = 1_000_000
 MAX_NOTEBOOK_BYTES = 25_000_000   # notebooks are big because of stored outputs; only the cell sources are kept
@@ -291,7 +292,7 @@ def ingest(root: Path) -> IngestResult:
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         rel = path.relative_to(root).as_posix()
         parts = path.relative_to(root).parts
-        if rel in ("handover.json", "source.json") or any(p.startswith(".") or p in NOISE_DIRS for p in parts):
+        if rel in ("handover.json", "source.json", "not_fetched.json") or any(p.startswith(".") or p in NOISE_DIRS for p in parts):
             continue
         limit = MAX_NOTEBOOK_BYTES if path.suffix == ".ipynb" else MAX_BYTES
         if path.stat().st_size > limit:
@@ -351,8 +352,7 @@ def ingest(root: Path) -> IngestResult:
                                         {"name": "(module level)"}))
 
             elif path.suffix == ".ipynb":
-                nb = nbformat.read(path, as_version=4)
-                for i, cell in enumerate(nb.cells, start=1):
+                for i, cell in enumerate(read_cells(path), start=1):
                     add_chunk(Chunk(f"{rel}:cell{i}", rel, "notebook_cell", i, i, cell.source,
                                     {"cell_type": cell.cell_type}))
 
@@ -372,7 +372,7 @@ def ingest(root: Path) -> IngestResult:
             else:
                 skipped.append({"path": rel, "reason": f"not accepted ('{path.suffix or 'no extension'}'): "
                                                        "only .sql, .py, .ipynb, tickets/ and slack/"})
-        except (SyntaxError, sqlglot.errors.ParseError, json.JSONDecodeError, nbformat.reader.NotJSONError,
+        except (SyntaxError, sqlglot.errors.ParseError, json.JSONDecodeError, NotebookError,
                 UnicodeDecodeError, csv.Error) as e:
             skipped.append({"path": rel, "reason": f"could not parse: {type(e).__name__}: {str(e)[:200]}"})
 

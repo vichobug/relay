@@ -6,7 +6,7 @@ Dates are owned by the team; this file tracks order and gates only.
 
 | Step | What | Status |
 |---|---|---|
-| B1 | Thin end-to-end: modules 1-8 + Streamlit app, offline mode | **Done.** 24 tests pass, every page smoke-tested |
+| B1 | Thin end-to-end: modules 1-8 + UI (Streamlit at first; a browser-only website since 2026-12-06) | **Done.** 24 tests pass, every page smoke-tested |
 | B1b | Two demo teams (music-streaming data science, airline commercial analytics) replace the energy corpus; team picker in Setup | **Done** |
 | B2 | ~~Real API key + LLM features~~ | **Dropped 2026-12-06:** Relay is fully rule-based, no LLM |
 | B3 | Test corpus in the same style as `corpora/airline` (~15 SQL models, 1-2 DAGs, 4 notebooks, ~30 tickets, Slack) + 15-20 seeded gaps + 30 gold questions, written by someone who does not build modules 2/7 | **Next, needs a teammate** |

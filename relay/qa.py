@@ -208,7 +208,8 @@ class QA:
         top = relevant[0]
         cite, line = best_line(top, question)
         where = cite.split("/", 1)[-1] if "/" in cite else cite
-        return Answer(q_id, question, f"Closest match, in `{where}`: `{line.strip()}`. Relay quotes the source; "
+        quote = f"“{line.strip()}”" if top.kind in ("ticket", "message") else f"`{line.strip()}`"
+        return Answer(q_id, question, f"Closest match, in `{where}`: {quote}. Relay quotes the source; "
                       "it does not interpret it.", [cite], "low", False)
 
     def _log(self, ans: Answer, latency_ms: int) -> None:

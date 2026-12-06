@@ -1,0 +1,73 @@
+"""The JSON API the website calls (relay/web.py), run in plain Python."""
+import io
+import json
+import shutil
+import zipfile
+from pathlib import Path
+
+from relay import web
+
+CORPORA = Path(__file__).parent.parent / "corpora"
+
+
+def _init(tmp_path):
+    app = tmp_path / "app"
+    shutil.copytree(CORPORA, app / "corpora")
+    web.init(str(app), str(tmp_path / "data"))
+    return app
+
+
+def test_demo_flow_end_to_end(tmp_path):
+    app = _init(tmp_path)
+    teams = json.loads(web.teams())
+    airline = next(t for t in teams if "Bluefin" in t["company"])
+    st = json.loads(web.setup(airline["path"], True))
+    assert st["ready"] and st["mode"] == "demo" and len(st["plan"]) == 3
+    g1 = st["plan"][0]
+    view = json.loads(web.code(st["gaps"][0]["citation"], 3))
+    assert view["unit"] == "lines" and any(r["mark"] for r in view["blocks"][0]["rows"])
+    assert json.loads(web.answer(g1, "not sure"))["status"] == "follow_up"
+    assert json.loads(web.answer(g1, "Those are award tickets and staff travel; loyalty reports them."))["status"] \
+        == "complete"
+    for gid in st["plan"][1:]:
+        web.answer(gid, "Marketing asked for it, because the campaign team needs it.")
+    web.approve_all()
+    web.set_leaver_reviewed(True)
+    st = json.loads(web.state())
+    assert st["handed_over"] and len(st["done"]) == 3
+    ans = json.loads(web.ask("Why are zero-dollar fares left out of bookings?"))
+    assert not ans["escalated"] and ans["views"]
+    esc = json.loads(web.ask("What is the checked baggage fee?"))
+    assert esc["escalated"]
+    web.answer_escalation(esc["q_id"], "The first checked bag is $35; pricing owns it.")
+    assert "$35" in json.loads(web.ask("What is the checked baggage fee?"))["answer"]
+    assert json.loads(web.qa_log())
+
+
+def test_import_files_from_browser(tmp_path):
+    _init(tmp_path)
+    files = {"src/train.py": "import pandas as pd\n\ndef load(df):\n    return df[df.tenure_days >= 14]\n"}
+    info = json.loads(web.import_files("owner__churn", json.dumps(files), json.dumps(["README.md"])))
+    assert info["counts"][".py"] == 1 and info["workstreams"]
+    web.save_context(info["path"], json.dumps({"team": "DS", "company": "Churn", "leaver": "A", "successor": "B",
+                                               "manager": "C", "last_day": "2099-01-01", "workstreams": ["src"]}))
+    st = json.loads(web.setup(info["path"], False))
+    assert any("tenure_days" in g["snippet"] for g in st["gaps"])
+    assert any(f["path"] == "repo/README.md" for f in st["skipped"]["files"])
+    assert any(t["kind"] == "imported" for t in json.loads(web.teams()))
+
+
+def test_import_zip_and_notebook_code_view(tmp_path):
+    _init(tmp_path)
+    nb = {"cells": [{"cell_type": "markdown", "source": ["# Load"]},
+                    {"cell_type": "code", "source": ["df = df[df.region != 'EU']\n"]}], "nbformat": 4}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("p-main/eda.ipynb", json.dumps(nb))
+    info = json.loads(web.import_zip(buf.getvalue(), "p.zip"))
+    web.save_context(info["path"], json.dumps({"team": "T", "company": "C", "leaver": "A", "successor": "B",
+                                               "manager": "M", "last_day": "2099-01-01", "workstreams": ["."]}))
+    st = json.loads(web.setup(info["path"], False))
+    v = json.loads(web.code(st["gaps"][0]["citation"], 1))
+    assert v["unit"] == "cells" and [b["mark"] for b in v["blocks"]] == [False, True]
+    assert json.loads(web.import_zip(b"not a zip", "x.zip"))["error"]
