@@ -12,10 +12,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/streamlit run app.py  # opens http://localhost:8501
 ```
 
-In the app: **Setup** → pick a team → *Run ingest + gap detection*, then **Interview** (leaver), **Package & sign-off**
+In the app: **Setup** → pick a team (or paste a GitHub link / upload a .zip), choose *Demo · 2 min* or *Full · up to 45 min* → *Run ingest + gap detection*, then **Interview** (leaver), **Package & sign-off**
 (leaver + manager), **Ask Relay** (successor), **Escalations** (owner).
 
-CLI only: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q`
+CLI only: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q` · Scores: `.venv/bin/python -m eval.score` (see `eval/test_set/README.md`) · Demo script: `docs/DEMO.md`
 
 ## Fully rule-based
 

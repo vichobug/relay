@@ -145,13 +145,23 @@ def gap_locs(g: dict) -> list[Loc]:
     return [l for l in (parse_cite(c) for c in [g["citation"], *g.get("meta", {}).get("also_at", [])]) if l]
 
 
+def _distance(a: Loc, b: Loc) -> int:
+    if a.cell or b.cell:
+        return 0
+    return max(0, a.lines[0] - b.lines[1], b.lines[0] - a.lines[1])
+
+
 def match_gaps(flags: list[dict], key: list[KeyGap]) -> dict[str, list[str]]:
-    """key id -> Relay gap ids that hit it."""
+    """key id -> Relay gap ids that hit it. Each flag location goes to the closest key row only, so a flag on
+    line 5 doesn't also count for decisions on lines 4 and 6."""
     hits: dict[str, list[str]] = {k.id: [] for k in key}
     for g in flags:
-        for k in key:
-            if any(fl.near(kl) for fl in gap_locs(g) for kl in k.locs):
-                hits[k.id].append(g["gap_id"])
+        for fl in gap_locs(g):
+            near = [(_distance(fl, kl), i, k) for i, k in enumerate(key) for kl in k.locs if fl.near(kl)]
+            if near:
+                k = min(near, key=lambda x: (x[0], x[1]))[2]
+                if g["gap_id"] not in hits[k.id]:
+                    hits[k.id].append(g["gap_id"])
     return hits
 
 

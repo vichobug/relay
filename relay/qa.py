@@ -24,6 +24,7 @@ i we you they he she me my our your their about into than then so if""".split())
 
 MIN_COVERAGE = 0.4         # share of the question's content words a source must contain
 TOP_K = 5
+LEAVER_MARGIN = 0.15       # an interview answer may match a little worse than the top source and still win
 
 
 # tiny query expansion so keyword retrieval finds the obvious target
@@ -40,14 +41,43 @@ def _stem(t: str) -> str:
     return t
 
 
+# plain-English words a successor uses for what the code does, mapped to one shared token
+_PHRASES = [(re.compile(r"(?<=\d),(?=\d{3}\b)"), ""),                      # 5,000 -> 5000
+            (re.compile(r"\b(\d+)\.0+\b"), r"\1"),                             # 20.0 -> 20
+            (re.compile(r"\b(left|leave|leaves|leaving|taken|kept|keep|keeps|throw|throws|threw|thrown|"
+                        r"toss|tossed|cut|cuts|filter|filtered|weed|weeded|kick|kicked) (out|off)\b"), " exclude "),
+            (re.compile(r"\bkeeps? only\b"), " exclude "), (re.compile(r"\bnot (counted|included)\b"), " exclude ")]
+_SYN = {w: "exclude" for w in """exclude excludes excluded excluding drop drops dropped dropping remove removes removed
+removing filter filters filtered filtering skip skips skipped ignore ignores ignored omit omits omitted missing
+leaves""".split()}
+_SYN.update({"zero": "0", "dollar": "amount", "dollars": "amount", "threshold": "cutoff", "cut": "cutoff"})
+
+
+# "which file / where does X come from" questions are answered by the line that loads the data
+_DATA_Q = re.compile(r"(?i)\b(which|what) (file|csv|table|data\w*|input|spreadsheet)|come[s]? from|\bloaded\b|"
+                     r"read (in|from)|\bstored\b|raw data|input file|data source")
+_READ_LINE = re.compile(r"read_csv|read\.csv|read_parquet|read_excel|read_json|read_sql|read_table|DictReader|"
+                        r"\bopen\(|np\.load|load_dataset|read_games|\bFROM\s+[\w{]", re.I)
+_WHY_Q = re.compile(r"(?i)\bwhy\b|how come|what'?s the reason|what is the reason|reason for|\bpurpose\b")
+
+
 def tokens(text: str) -> list[str]:
-    return [_stem(t) for t in re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", text.lower()) if t not in _STOP]
+    text = text.lower()
+    for rx, rep in _PHRASES:
+        text = rx.sub(rep, text)
+    return [_stem(_SYN.get(t, t)) for t in re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", text) if t not in _STOP]
+
+
+def source_tokens(text: str) -> list[str]:
+    """tokens() plus a `datasource` marker for every line that loads data."""
+    return tokens(text) + ["datasource"] * sum(1 for l in text.splitlines() if _READ_LINE.search(l))
 
 
 def query_tokens(question: str) -> list[str]:
     raw = re.findall(r"[a-z0-9]+(?:\.[0-9]+)?", question.lower())
     # expansions count double: they encode what the question word is really asking for
-    return tokens(question) + [_stem(e) for t in raw for e in _EXPAND.get(t, []) for _ in range(2)]
+    extra = ["datasource"] * 2 if _DATA_Q.search(question) else []
+    return tokens(question) + [_stem(e) for t in raw for e in _EXPAND.get(t, []) for _ in range(2)] + extra
 
 
 @dataclass
@@ -76,14 +106,15 @@ class Vault:
     def __init__(self, sources: list[Source]):
         self.sources = sources
         self.by_id = {s.id: s for s in sources}
-        self._bm25 = BM25Okapi([tokens(s.text + " " + s.path + " " + s.about) or ["_"] for s in sources])
+        self._bm25 = BM25Okapi([source_tokens(s.text + " " + s.path + " " + s.about) or ["_"] for s in sources])
 
     @classmethod
     def build(cls, chunks: list[dict], interview: list[dict], escalations: list[dict]) -> "Vault":
         srcs = [Source(c["id"], c["kind"], c["text"], c["path"], c["start_line"]) for c in chunks]
         for a in interview:
+            what = f"\n{a['what']}" if a.get("what") else ""
             srcs.append(Source(f"interview:{a['gap_id']}", "interview",
-                               f"Q: {a['question']}\nA: {a['answer']}", about=a["citation"],
+                               f"Q: {a['question']}{what}\nA: {a['answer']}", about=a["citation"],
                                label="leaver's account"))
         for e in escalations:
             if e.get("status") == "answered":
@@ -99,7 +130,7 @@ class Vault:
         qset = set(q)
 
         def coverage(s: Source) -> float:
-            st = set(tokens(s.text + " " + s.path + " " + s.about))
+            st = set(source_tokens(s.text + " " + s.path + " " + s.about))
             return len(qset & st) / len(qset)
 
         ranked = sorted(range(len(self.sources)), key=lambda i: -scores[i])[:k]
@@ -119,18 +150,22 @@ class Vault:
         return sorted(hits, key=lambda h: (-h[1], -bm25.get(h[0].id, 0)))
 
 
-def best_line(source: Source, question: str) -> str:
-    """Narrow a multi-line artifact citation to the single line that best matches the question."""
-    if source.kind not in ("sql_model", "dag_task", "dag_header", "python") or not source.start_line:
-        return source.id
-    # words from the file name match every line, so they cannot pick one
-    path_words = set(tokens(source.path))
-    q = [t for t in query_tokens(question) if t not in path_words] or query_tokens(question)
+def best_line(source: Source, question: str) -> tuple[str, str]:
+    """The single line of a source that best matches the question: (citation, line text).
+    Notebook cells are cited as a whole cell, but the answer still quotes the best line in it."""
     lines = source.text.splitlines()
-    best = max(range(len(lines)), key=lambda i: sum(q.count(t) for t in set(tokens(lines[i]))), default=0)
-    if not lines or not set(q) & set(tokens(lines[best])):
-        return source.id
-    return f"{source.path}:{source.start_line + best}"
+    if not lines:
+        return source.id, ""
+    if source.kind not in ("sql_model", "dag_task", "dag_header", "python", "notebook_cell"):
+        return source.id, " — ".join(source.text[:300].splitlines())
+    path_words = set(tokens(source.path))            # file-name words match every line, so they can't pick one
+    q = [t for t in query_tokens(question) if t not in path_words] or query_tokens(question)
+    best = max(range(len(lines)), key=lambda i: sum(q.count(t) for t in set(source_tokens(lines[i]))), default=0)
+    if not set(q) & set(source_tokens(lines[best])):
+        return source.id, " — ".join(source.text[:300].splitlines())
+    if source.kind == "notebook_cell" or not source.start_line:
+        return source.id, lines[best]
+    return f"{source.path}:{source.start_line + best}", lines[best]
 
 
 class QA:
@@ -142,19 +177,27 @@ class QA:
         start = time.monotonic()
         q_id = "Q-" + uuid.uuid4().hex[:6]
         hits = self.vault.retrieve(question)
-        relevant = [s for s, cov in hits if cov >= MIN_COVERAGE]
+        scored = [(s, cov) for s, cov in hits if cov >= MIN_COVERAGE]
+        relevant = [s for s, _ in scored]
         retrieved_ids = [s.id for s, _ in hits]
 
         if not relevant:
             ans = Answer(q_id, question, None, [], "", True, retrieved_ids)
         else:
-            ans = self._extractive_answer(q_id, question, relevant)
+            ans = self._extractive_answer(q_id, question, scored)
         ans.retrieved = retrieved_ids
         self._log(ans, int((time.monotonic() - start) * 1000))
         return ans
 
-    def _extractive_answer(self, q_id: str, question: str, relevant: list[Source]) -> Answer:
-        leaver = next((s for s in relevant if s.kind in ("interview", "escalation")), None)
+    def _extractive_answer(self, q_id: str, question: str, scored: list[tuple[Source, float]]) -> Answer:
+        """The leaver's account if one matches the question about as well as the best source does (an answer
+        pulled in only because it is about the same file is not enough); otherwise the best source line."""
+        relevant = [s for s, _ in scored]
+        best = scored[0][1]
+        # a "why" question is what the interview is for; for "where/what" the code itself answers
+        margin = LEAVER_MARGIN if _WHY_Q.search(question) else 0.0
+        leaver = next((s for s, cov in scored if s.kind in ("interview", "escalation") and cov >= best - margin),
+                      None)
         if leaver:
             text = leaver.text.split("\nA: ", 1)[-1].strip()
             srcs = [leaver.id]
@@ -163,9 +206,9 @@ class QA:
             return Answer(q_id, question, f"{text} ({leaver.label}.)", srcs, "high" if len(relevant) > 1 else "medium",
                           False)
         top = relevant[0]
-        cite = best_line(top, question)
-        line = top.text.splitlines()[int(cite.rsplit(":", 1)[1]) - top.start_line] if cite != top.id else " — ".join(top.text[:300].splitlines())
-        return Answer(q_id, question, f"Best-matching source line: `{line.strip()}`. Relay quotes the source; "
+        cite, line = best_line(top, question)
+        where = cite.split("/", 1)[-1] if "/" in cite else cite
+        return Answer(q_id, question, f"Closest match, in `{where}`: `{line.strip()}`. Relay quotes the source; "
                       "it does not interpret it.", [cite], "low", False)
 
     def _log(self, ans: Answer, latency_ms: int) -> None:

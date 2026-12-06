@@ -210,3 +210,20 @@ def test_time_convention_and_expression_subject():
     assert d.subject == "abs((start - p).days)" and d.kind == "branch"
     g = Gap("G-01", "b.py", "30", "VOL_WINDOW = 252", "constant", ["252"], "", meta={"name": "VOL_WINDOW"})
     assert convention(classify(g.snippet, "constant", ["252"], g.meta), g) == ("252", "trading days", "one year")
+
+
+def test_comment_must_say_why():
+    from relay.gaps import _says_why
+    assert _says_why("# cancelled bookings are refunded, so they are not revenue")
+    assert _says_why("# ~1 trading month") and _says_why("# per finance, see FIN-12")
+    assert not _says_why("# Home field advantage is worth 65 Elo points")
+    assert not _says_why("# The speed at which Elo ratings change")
+    assert not _says_why("# Some between-season reversions of unknown origin")
+    assert not _says_why("# why 0.3?")
+
+
+def test_notebook_display_and_missing_markers_are_not_decisions():
+    cell = ["df2 = df[df.state != '--']", "df[df.flag == '5']['id'].nunique()",
+            "df.loc[(df.value != 'Exempt'), 'v'] = 1", "df3 = df[df.term != '360']"]
+    got = [c[1] for c in _candidates_for_lines(cell, "notebook")]
+    assert got == ["df3 = df[df.term != '360']"]

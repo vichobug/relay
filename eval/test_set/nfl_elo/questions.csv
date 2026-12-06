@@ -1,3 +1,11 @@
 id,question,answer,keywords,source_file,source_code,from_gap
-EXAMPLE-Q1,Why are some large loans left out of the analysis?,Loans of $5M or more are dropped because they behave like commercial loans (CFPB definition).,5;commercial,,,EXAMPLE-1
-EXAMPLE-Q2,Which file does the cleaning step read?,It reads data/hmda_2019.csv,hmda_2019.csv,src/clean.py,pd.read_csv('data/hmda_2019.csv'),
+NQ-01,Why is the K-factor 20?,FiveThirtyEight found 20 is optimal for predicting future NFL games: responsive to new results without ratings bouncing around week to week.,20,,,N-01
+NQ-02,Why do ratings get pulled back toward the middle every new season?,To hedge for offseason roster/coaching changes and NFL parity mechanisms like the salary cap; teams revert one-third toward 1505.,1505;one-third,,,N-03
+NQ-03,Why does the margin-of-victory multiplier have that 2.2 / (elo diff * 0.001 + 2.2) piece?,"It corrects for autocorrelation: favorites win more often and by more, so without it good teams' ratings would inflate.",autocorrelation;favorite,,,N-06
+NQ-04,What are those hard-coded team-season ratings at the top of forecast.py?,"Special-case preseason ratings (e.g. early franchises, 1999 Browns expansion at 1300) copied to match FiveThirtyEight's history; the comment says the origin is unknown.",1300;expansion,,,N-05
+NQ-05,Why don't neutral-site games get the home bonus?,"Neither team is at home (e.g. Super Bowl, international games), so no home-field adjustment applies.",neutral,,,N-07
+NQ-06,Why do playoff games count twice in the scoring?,The forecasting game's rules count playoff games double toward the point total.,double;playoff,,,N-11
+NQ-07,How many Elo points is home field worth in this model?,"65 Elo points, added to the home team's rating difference.",65,forecast.py,HFA = 65.0,
+NQ-08,Where do the teams' starting ratings come from?,They're read from data/initial_elos.csv at the start of Forecast.forecast.,initial_elos.csv,forecast.py,"for row in [item for item in csv.DictReader(open(""data/initial_elos.csv""))]:",
+NQ-09,How do we turn an Elo difference into a win probability?,Logistic Elo formula: 1 / (10^(-elo_diff/400) + 1).,400,forecast.py,"game['my_prob1'] = 1.0 / (math.pow(10.0, (-elo_diff/400.0)) + 1.0)",
+NQ-10,Which file has the historical games and how do I run the whole thing?,"eval.py reads data/nfl_games.csv, runs the forecast, then evaluates it against FiveThirtyEight's Elo.",nfl_games.csv;eval.py,eval.py,"games = Util.read_games(""data/nfl_games.csv"")",

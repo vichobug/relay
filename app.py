@@ -30,6 +30,38 @@ REPOS = OUT / "repos"
 
 st.set_page_config(page_title="Relay", page_icon="🔁", layout="wide")
 
+st.markdown("""<style>
+.block-container {padding-top: 2.2rem; max-width: 1150px;}
+[data-testid="stSidebar"] {border-right: 1px solid rgba(31,35,51,.08);}
+.relay-brand {font-size: 1.6rem; font-weight: 800; letter-spacing: -.02em; margin-bottom: 0;}
+.relay-brand span {color: #4F46E5;}
+.relay-tag {font-size: .85rem; opacity: .7; margin-top: -.2rem;}
+.relay-hero {padding: 1.1rem 1.4rem 1rem; border-radius: 16px; margin-bottom: 1.2rem;
+  background: linear-gradient(120deg, rgba(79,70,229,.10), rgba(13,148,136,.08));
+  border: 1px solid rgba(79,70,229,.15);}
+.relay-step {font-size: .74rem; letter-spacing: .1em; text-transform: uppercase; color: #4F46E5; font-weight: 700;}
+.relay-hero h2 {font-size: 1.65rem; margin: .15rem 0 .25rem; padding: 0;}
+.relay-hero p {margin: 0; opacity: .75; font-size: .98rem;}
+.relay-q {font-size: 1.3rem; font-weight: 650; line-height: 1.4; margin: .2rem 0 .7rem;}
+.relay-pill {display: inline-block; padding: .12rem .6rem; border-radius: 999px; font-size: .76rem;
+  font-weight: 600; background: rgba(79,70,229,.10); color: #3730A3; margin-right: .35rem;}
+.relay-pill.warn {background: rgba(217,119,6,.12); color: #92400E;}
+.relay-pill.ok {background: rgba(13,148,136,.12); color: #115E59;}
+.relay-people {font-size: .88rem; line-height: 1.6;}
+[data-testid="stMetricValue"] {font-size: 1.7rem;}
+</style>""", unsafe_allow_html=True)
+
+
+def _md_code(text: str) -> str:
+    """`x` -> <code>x</code> for questions shown inside HTML."""
+    import html
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text))
+
+
+def hero(step: str, title: str, subtitle: str) -> None:
+    st.markdown(f'<div class="relay-hero"><div class="relay-step">{step}</div><h2>{title}</h2>'
+                f'<p>{subtitle}</p></div>', unsafe_allow_html=True)
+
 
 def handover() -> Handover:
     return Handover(OUT)
@@ -40,11 +72,28 @@ ready = "gaps" in h.state
 
 # --------------------------------------------------------------------------- sidebar
 with st.sidebar:
-    st.title("Relay")
-    st.caption("Handover agent and memory vault for data teams")
-    st.caption("Fully rule-based: no AI calls. Gaps come from code rules, questions from templates, "
-               "answers are quotes from the vault.")
-    page = st.radio("Page", ["Setup", "Interview", "Package & sign-off", "Ask Relay", "Escalations"])
+    st.markdown('<p class="relay-brand">🔁 Re<span>lay</span></p>'
+                '<p class="relay-tag">Handovers for data science teams</p>', unsafe_allow_html=True)
+    status = {}
+    if ready:
+        _s = h.state
+        _done = [g for g in _s["plan"] if _s["answers"].get(g, {}).get("status") in ("complete", "partial", "skipped")]
+        status = {"Setup": "✓",
+                  "Interview": "✓" if _s["plan"] and len(_done) == len(_s["plan"]) else f"{len(_done)}/{len(_s['plan'])}",
+                  "Package & sign-off": "✓" if h.handed_over() else "",
+                  "Escalations": str(sum(e["status"] == "open" for e in _s.get("escalations", []))) or ""}
+        if status["Escalations"] == "0":
+            status["Escalations"] = ""
+    labels = {"Setup": "① Setup", "Interview": "② Interview · leaver", "Package & sign-off": "③ Package & sign-off",
+              "Ask Relay": "④ Ask Relay · successor", "Escalations": "⑤ Escalations"}
+    # labels must stay fixed: a changing label makes Streamlit reset the selection
+    page = st.radio("Steps", list(labels), label_visibility="collapsed", format_func=labels.get, key="page")
+    if status:
+        bits = [f"Interview {status['Interview']}" if status["Interview"] != "✓" else "Interview ✓",
+                "Signed off ✓" if status["Package & sign-off"] else "Not signed off"]
+        if status["Escalations"]:
+            bits.append(f"{status['Escalations']} open escalation(s)")
+        st.caption(" · ".join(bits))
     if ready:
         ctx = h.state["context"]
         st.divider()
@@ -116,8 +165,12 @@ def related_citations(g: dict) -> list[str]:
 
 # --------------------------------------------------------------------------- Setup
 if page == "Setup":
-    st.header("1 · Setup: ingest and find the gaps")
-    source = st.radio("Where is the leaver's work?", ["Demo team", "GitHub link", "Upload a .zip"], horizontal=True)
+    hero("Step 1 · Setup", "Find what nobody wrote down", "Relay reads the leaver's SQL, Python and notebooks, checks every hard-coded decision against comments, docstrings and tickets, and lists the ones nobody explained.")
+    c1, c2 = st.columns([3, 2])
+    source = c1.radio("Where is the leaver's work?", ["Demo team", "GitHub link", "Upload a .zip"], horizontal=True)
+    length = c2.radio("Interview length", ["Demo · 2 min (top 3)", "Full · up to 45 min"], horizontal=True,
+                      index=0 if h.state.get("interview_mode", "demo") == "demo" else 1)
+    demo = length.startswith("Demo")
 
     if source == "Demo team":
         corpora = sorted(d for d in (ROOT / "corpora").iterdir() if (d / "handover.json").exists())
@@ -130,13 +183,13 @@ if page == "Setup":
         m = meta[corpus]
         chans = ", ".join("#" + c for c in m.get("slack_channels", []))
         st.caption(f"{m['leaver']} is leaving on {m['last_day']}; {m['successor']} takes over "
-                   f"{', '.join(m['workstreams'])}. Relay reads their SQL, scheduled jobs, notebooks, docs"
+                   f"{', '.join(m['workstreams'])}. Relay reads their SQL, Python, notebooks"
                    + (f", tickets and team chat ({chans})." if chans else "."))
         if st.button("Run ingest + gap detection", type="primary"):
             if ready and h.state.get("answers"):
                 st.info("Starting a new handover replaces the current interview answers and reviews.")
             with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
-                h.setup(Path(corpus))
+                h.setup(Path(corpus), demo=demo)
             st.session_state.pop("chat", None)
             st.rerun()
 
@@ -188,7 +241,7 @@ if page == "Setup":
                                         successor=successor.strip(), manager=manager.strip(),
                                         last_day=last_day.isoformat(), workstreams=ws)
                     with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
-                        h.setup(d)
+                        h.setup(d, demo=demo)
                     st.session_state.pop("chat", None)
                     st.session_state.pop("fetched", None)
                     st.rerun()
@@ -196,20 +249,25 @@ if page == "Setup":
     if ready:
         s = h.state
         st.divider()
-        st.markdown(f"**Current handover:** {s['context'].get('team', '')} · {s['context'].get('company', '')}")
+        st.markdown(f"#### {s['context'].get('company', '')} · {s['context'].get('team', '')}")
+        demo_mode = s.get("interview_mode") == "demo"
         c1, c2, c3, c4, c5 = st.columns(5)
-        c1.metric("Citable units", len(h.chunks))
-        c2.metric("Gaps found", len(s["gaps"]))
-        c3.metric("Interview", f"{len(s['plan']) * 3} min")
-        c4.metric("Overflow → open gaps", len(s["overflow"]))
+        c1.metric("Code units read", len(h.chunks))
+        c2.metric("Already explained", len(s.get("explained", [])))
+        c3.metric("Unexplained decisions", len(s["gaps"]))
+        c4.metric("Interview · ~2 min" if demo_mode else f"Interview · ~{len(s['plan']) * 3} min",
+                  f"{len(s['plan'])} questions")
         c5.metric("Secrets redacted", s["redactions"])
+        if s["overflow"]:
+            st.caption(f"{len(s['overflow'])} lower-risk decisions don't fit the interview; they go to the "
+                       "package as open gaps for the successor.")
 
-        st.subheader("Gaps, ranked by risk")
+        st.subheader("Unexplained decisions, ranked by risk")
         if not s["gaps"]:
             st.write("No unexplained logic found by the current rules.")
         for g in s["gaps"]:
-            tag = "in interview" if g["gap_id"] in s["plan"] else "overflow"
-            with st.expander(f"{g['gap_id']} · `{g['citation']}` · score {g['score']} · {tag}"):
+            tag = "🎤 in interview" if g["gap_id"] in s["plan"] else "📋 open gap"
+            with st.expander(f"{g['gap_id']} · {tag} · `{g['citation']}` · risk {g['score']}"):
                 st.code(g["snippet"], language="sql" if g["artifact"].endswith(".sql") else "python")
                 st.markdown(f"**Question:** {g['question']}")
                 for line in g.get("context", []):
@@ -237,35 +295,45 @@ if page == "Setup":
 
 # --------------------------------------------------------------------------- Interview
 elif page == "Interview":
-    st.header("2 · Gap interview (leaver)")
+    hero("Step 2 · Interview the leaver", "Only the questions that matter", "Each question points at one line of "
+         "code. A sentence or two is enough; Relay asks once more if an answer gives no reason.")
     if not ready:
         st.info("Run Setup first.")
         st.stop()
     s = h.state
     plan = s["plan"]
     answers = s["answers"]
+    demo_mode = s.get("interview_mode") == "demo"
     done = [g for g in plan if answers.get(g, {}).get("status") in ("complete", "partial", "skipped")]
-    st.progress(len(done) / max(1, len(plan)), text=f"{len(done)} of {len(plan)} questions · "
-                f"~{(len(plan) - len(done)) * 3} min left (budget 45 min)")
+    left = len(plan) - len(done)
+    budget = "2 min demo" if demo_mode else "45 min budget"
+    st.progress(len(done) / max(1, len(plan)),
+                text=f"Question {min(len(done) + 1, len(plan))} of {len(plan)} · {budget}")
 
     pending = [g for g in plan if g not in done]
     if not pending:
-        st.success("Interview complete. Go to Package & sign-off.")
+        st.success(f"Interview complete: {len(done)} answers saved. {s['context']['successor']} can now ask about "
+                   "them, and they're in the package. Next: **③ Package & sign-off**.")
     else:
         gid = pending[0]
         g = h.gap(gid)
-        st.subheader(f"{gid} · `{g['citation']}`")
+        kind = g.get("kind", "") or g["pattern"]
+        st.markdown(f'<span class="relay-pill">{gid}</span><span class="relay-pill">{kind}</span>'
+                    f'<span class="relay-pill warn">not explained anywhere</span>', unsafe_allow_html=True)
+        st.markdown(f'<div class="relay-q">{_md_code(g["question"])}</div>', unsafe_allow_html=True)
+
         nb = g["lines"].startswith("cell")
-        step, start = (1, 1) if nb else (10, 6)
+        step, start = (1, 0 if demo_mode else 1) if nb else (10, 3 if demo_mode else 6)
         rkey = f"radius-{gid}"
         radius = st.session_state.get(rkey, start)
         text, lang, total = code_window(s["corpus"], g["citation"], radius)
+        st.caption(f"`{g['citation']}` · ▶ marks the line")
         st.code(text or g["snippet"], language=lang, line_numbers=False)
         unit = "cell" if nb else "lines"
-        c1, c2, c3, c4 = st.columns([1.3, 1.3, 1.2, 4])
         whole = radius is None
-        if c1.button(f"Show more (+{step} {unit if not nb else 'cell'} each side)", key=f"more-{gid}",
-                     disabled=whole or (total and radius * 2 >= total)):
+        c1, c2, c3, _ = st.columns([1.4, 1, 1.1, 3])
+        if c1.button(f"Show more (+{step} {unit})", key=f"more-{gid}",
+                     disabled=whole or bool(total and radius * 2 >= total)):
             st.session_state[rkey] = (radius or start) + step
             st.rerun()
         if c2.button("Show less", key=f"less-{gid}", disabled=not whole and radius <= start):
@@ -274,31 +342,28 @@ elif page == "Interview":
         if c3.button("Whole file" if not nb else "Whole notebook", key=f"all-{gid}", disabled=whole):
             st.session_state[rkey] = None
             st.rerun()
-        c4.caption(f"Showing {'the whole file' if whole else f'{radius} {unit} each side'} · "
-                   f"{total} {'cells' if nb else 'lines'} in `{g['artifact'].split('/')[-1]}` · ▶ marks the flagged line")
-        others = related_citations(g)
-        if others:
-            with st.expander(f"Other places this value appears ({len(others)})"):
-                for cite in others:
-                    t, l, _ = code_window(s["corpus"], cite, 1 if cite.rsplit(":", 1)[1].startswith("cell") else 4)
-                    st.markdown(f"`{cite}`")
-                    st.code(t or "(file not found)", language=l)
-        st.markdown(f"### {g['question']}")
-        if g.get("context"):
-            with st.container(border=True):
-                st.markdown("\n".join(f"- {line}" for line in g["context"]))
+
         subs = g.get("subquestions", [])
-        if subs:
-            st.markdown("**Please cover:**\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(subs, 1)))
-        follow = answers.get(gid, {}).get("status") == "follow_up"
-        if follow:
-            st.warning("That answer is a bit thin for your successor. Could you add more on: "
-                       + (" / ".join(subs[:2]) if subs else "what would break, and who asked for it?"))
+        with st.expander("What Relay checked, and what to cover", expanded=not demo_mode):
+            if g.get("context"):
+                st.markdown("\n".join(f"- {line}" for line in g["context"]))
+            if subs:
+                st.markdown("**Good answers cover:**\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(subs, 1)))
+            others = related_citations(g)
+            for cite in others:
+                t, l, _ = code_window(s["corpus"], cite, 1 if cite.rsplit(":", 1)[1].startswith("cell") else 3)
+                st.markdown(f"Same value at `{cite}`")
+                st.code(t or "(file not found)", language=l)
+
+        if answers.get(gid, {}).get("status") == "follow_up":
+            st.warning("Your successor will need a reason. Who decided this, or why? "
+                       + (f"For example: {subs[0]}" if subs else ""))
         with st.form(key=f"ans-{gid}-{len(answers.get(gid, {}).get('attempts', []))}", clear_on_submit=True):
-            text = st.text_area("Your answer", height=120)
-            c1, c2 = st.columns([1, 5])
-            submitted = c1.form_submit_button("Submit", type="primary")
-            skipped = c2.form_submit_button("I don't know — leave as open gap")
+            text = st.text_area("Your answer", height=90 if demo_mode else 130,
+                                placeholder="One or two sentences: why it's this way, and who decided.")
+            c1, c2 = st.columns([1, 4])
+            submitted = c1.form_submit_button("Save answer", type="primary")
+            skipped = c2.form_submit_button("I don't know: leave it as an open gap")
         if submitted and text.strip():
             h.record_answer(gid, text)
             st.rerun()
@@ -308,14 +373,17 @@ elif page == "Interview":
 
     if done:
         st.divider()
-        st.subheader("Answered")
+        st.markdown("**Answered**")
         for gid in done:
             a = answers[gid]
-            st.markdown(f"- **{gid}** ({a['status']}) {a['answer']}")
+            badge = {"complete": "ok", "partial": "warn", "skipped": "warn"}[a["status"]]
+            label = {"complete": "saved", "partial": "partial", "skipped": "open gap"}[a["status"]]
+            st.markdown(f'<span class="relay-pill {badge}">{gid} · {label}</span> {a["answer"] or "—"}',
+                        unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------- Package
 elif page == "Package & sign-off":
-    st.header("3 · Handover package")
+    hero("Step 3 · Package & sign-off", "Runbooks, decisions, open gaps", "Every bullet cites a file, line or interview answer. The leaver checks the facts; the manager approves each section.")
     if not ready:
         st.info("Run Setup first.")
         st.stop()
@@ -327,8 +395,8 @@ elif page == "Package & sign-off":
         st.success(f"Handed over. Leaver reviewed; {ctx['manager']} approved every section.")
     else:
         approved = sum(1 for k in pkg if s["review"].get(k, {}).get("status") == "approved")
-        st.info(f"Not handed over yet: leaver review {'✅' if s.get('leaver_reviewed') else '⬜'} · "
-                f"manager approval {approved}/{len(pkg)} sections (R-HUM-01).")
+        st.info(f"Not handed over yet · leaver review: {'done ✓' if s.get('leaver_reviewed') else 'pending'} · "
+                f"manager approval: {approved} of {len(pkg)} sections")
 
     lr = st.checkbox(f"{ctx['leaver']}: I have checked these facts", value=s.get("leaver_reviewed", False))
     if lr != s.get("leaver_reviewed", False):
@@ -337,12 +405,19 @@ elif page == "Package & sign-off":
         st.rerun()
 
     md_all = "\n\n".join(pkg.values())
-    st.download_button("Download package (Markdown)", md_all, file_name="handover_package.md")
+    c1, c2, _ = st.columns([1.3, 1.6, 3])
+    c1.download_button("Download package", md_all, file_name="handover_package.md")
+    pending = [k for k in pkg if s["review"].get(k, {}).get("status") != "approved"]
+    if c2.button(f"{ctx['manager']}: approve all {len(pending)} sections", disabled=not pending,
+                 help="Manager sign-off. Open a section to approve or reject it on its own."):
+        for k in pending:
+            h.review(k, "approved", ctx["manager"])
+        st.rerun()
 
     for key, md in pkg.items():
         rev = s["review"].get(key, {})
-        badge = {"approved": "✅", "rejected": "❌"}.get(rev.get("status"), "⬜")
-        with st.expander(f"{badge} {key}", expanded=rev.get("status") != "approved"):
+        badge = {"approved": "✅", "rejected": "❌"}.get(rev.get("status"), "○")
+        with st.expander(f"{badge} {key}", expanded=False):
             st.markdown(md)
             if rev.get("notes"):
                 st.caption(f"Reviewer notes: {rev['notes']}")
@@ -357,16 +432,14 @@ elif page == "Package & sign-off":
 
 # --------------------------------------------------------------------------- Ask Relay
 elif page == "Ask Relay":
-    st.header("4 · Ask Relay (successor)")
+    hero("Step 4 · Ask Relay", "Answers with receipts", "Answers come only from the code and the leaver's interview, always with sources. If nothing answers it, Relay says so and routes the question to a person.")
     if not ready:
         st.info("Run Setup first.")
         st.stop()
-    st.caption("Answers come only from the vault and cite their sources. "
-               "If nothing relevant is found, Relay says so and routes the question to an owner.")
     if "chat" not in st.session_state:
         st.session_state.chat = []
     for turn in st.session_state.chat:
-        with st.chat_message(turn["role"]):
+        with st.chat_message(turn["role"], avatar="🧑‍💻" if turn["role"] == "user" else "🔁"):
             st.markdown(turn["md"], unsafe_allow_html=True)
 
     q = st.chat_input("Ask about any pipeline, report or number the leaver owned")
@@ -389,7 +462,7 @@ elif page == "Ask Relay":
 
 # --------------------------------------------------------------------------- Escalations
 elif page == "Escalations":
-    st.header("5 · Escalations and log")
+    hero("Step 5 · Escalations", "Questions Relay couldn't answer", "The owner answers here; the answer joins the vault, so the next person who asks gets it.")
     if not ready:
         st.info("Run Setup first.")
         st.stop()

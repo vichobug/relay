@@ -86,9 +86,29 @@ _DATAFRAME_FILTER = re.compile(r"\w\[[^\]]*(?:==|!=|>=|<=|>|<)|\.query\(|\.loc\[
 _TEST_PATH = re.compile(r"(?:^|/)(?:tests?|testing)/|(?:^|/)test_[^/]*\.py$|_test\.py$|(?:^|/)conftest\.py$")
 
 
+# values that mark missing or placeholder data; comparing against them is cleaning, not a judgment call
+_SENTINELS = {"", "-", "--", "---", "na", "n/a", "nan", "null", "none", "nil", "missing", "exempt", "?", ".",
+              "unknown", "not available", "not applicable"}
+
+
+def _display_only_lines(lines: list[str]) -> set[int]:
+    """Line numbers of notebook statements that only display a value (a bare expression such as
+    `df[df.x == '5']['id'].nunique()`): exploring the data, not changing it."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except SyntaxError:
+        return set()
+    out: set[int] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Expr) and not isinstance(node.value, ast.Constant):
+            out.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return out
+
+
 def _candidates_for_lines(lines: list[str], kind: str) -> list[tuple[int, str, str, list[str]]]:
     """(line_no, snippet, pattern, key literals) for every suspicious line."""
     out = []
+    display_only = _display_only_lines(lines) if kind == "notebook" else set()
     for n, raw in enumerate(lines, start=1):
         code, _ = _strip_comment(raw, kind)
         if not code.strip() or _BOILERPLATE.search(code):
@@ -103,6 +123,8 @@ def _candidates_for_lines(lines: list[str], kind: str) -> list[tuple[int, str, s
             if lits:
                 out.append((n, raw.strip(), "filter", sorted(set(lits))))
         else:  # python / notebook code
+            if n in display_only:
+                continue
             if re.match(r"\s*(?:print|log(?:ger|ging)?\.\w+|st\.\w+)\(", code):
                 continue          # output/logging lines report values, they don't decide anything
             if re.match(r"\s*assert\b", code):
@@ -116,7 +138,8 @@ def _candidates_for_lines(lines: list[str], kind: str) -> list[tuple[int, str, s
                 continue
             lits = _literals_in_comparisons(code, _PY_OP, sql=False)
             # 0/1/-1 in Python are emptiness and sign checks (len(x) == 0, n < 1), not business rules
-            lits = [l for l in lits if l not in ("0", "1", "-1", "0.0", "1.0")]
+            lits = [l for l in lits if l not in ("0", "1", "-1", "0.0", "1.0")
+                    and l.strip("'\"").strip().lower() not in _SENTINELS]
             # comparing to a string is a data filter only on a DataFrame (df[df.col == 'x'], .query, .loc);
             # in plain code (if mode == "build":) it is control flow
             if kind == "python" and not _DATAFRAME_FILTER.search(code):
@@ -289,28 +312,48 @@ def _mentions_name(text: str, names: set[str]) -> bool:
     return bool(names & words)
 
 
+# A nearby comment explains a decision only if it says why: a reason, a source, an owner, or what the number
+# equals ("~1 trading month"). "HFA = 65  # home field advantage is worth 65 points" only restates it.
+_GIVES_REASON = re.compile(
+    r"(?i)\b(because|since|so|due to|in order|to (avoid|keep|prevent|match|ensure|make|get|"
+    r"reduce|limit|exclude|include|account|stay|catch|remove|handle|align|comply)|otherwise|per\b|based on|"
+    r"according|derived|from (the|our|a|an)\b|source|see\b|ref\b|cf\.|ticket|issue|requested|asked|decided|agreed|"
+    r"required|requirement|policy|rule|regulat\w*|guidance|definition|defined|standard|convention|industry|"
+    r"recommend\w*|tuned|chosen|picked|calibrat\w*|empiric\w*|backtest\w*|validat\w*|optimal|best|worst|"
+    r"safety|safe|guard|sanity|cap|ceiling|floor|break-?even|budget|equals?|equivalent|i\.e\.|e\.g\.|roughly|"
+    r"approx\w*|about|trading|calendar|business days?|one (year|month|week|quarter|day)|annual\w*|monthly|weekly)\b"
+    r"|[~≈]|=|https?://|\b[A-Z]{2,}-\d+\b")
+_ADMITS_UNKNOWN = re.compile(r"(?i)\b(unknown|unclear|not sure|no idea|todo|fixme|xxx|hack|magic number|why\b)|\?\s*$")
+
+
+def _says_why(comment: str) -> bool:
+    c = comment.strip().lstrip("#-").strip()
+    return bool(c) and not _ADMITS_UNKNOWN.search(c) and bool(_GIVES_REASON.search(c))
+
+
 def _explanation(lines: list[str], n: int, kind: str, literals: list[str],
                  related_texts: list[tuple[str, str]], own_label: str = "",
                  same_file_docs: list[tuple[str, str]] = (), stmt_start: int | None = None) -> str | None:
     """Return what explains this line, or None if nothing does.
 
     Counts as an explanation:
-      - a comment on the line or on one of the two lines above
+      - a comment on the line or on one of the two lines above, if it says why (see _says_why)
       - any comment or docstring in the same function/model/cell that mentions all the line's values
       - a docstring elsewhere in the same file that mentions all the values AND a name used on the line
         (e.g. `percentile=100 ... sizes to the worst passage` explains `if plan.percentile >= 100`)
       - a linked ticket, chat message or markdown cell that mentions all the values
     """
     _, inline = _strip_comment(lines[n - 1], kind)
-    if inline.strip():
+    if _says_why(inline):
         return f"inline comment line {n}"
     marker = "--" if kind == "sql" else "#"
     for k in (n - 1, n - 2):
-        if k >= 1 and lines[k - 1].strip().startswith(marker):
+        if k >= 1 and lines[k - 1].strip().startswith(marker) and _says_why(lines[k - 1]):
             return f"comment line {k}"
     if stmt_start and stmt_start < n:   # inside a multi-line table/signature: comment above where it starts
         for k in (stmt_start - 1, stmt_start - 2):
-            if k >= 1 and lines[k - 1].strip().startswith(marker):
+            # a comment heading a whole table/signature counts unless it admits it doesn't know
+            if k >= 1 and lines[k - 1].strip().startswith(marker) and not _ADMITS_UNKNOWN.search(lines[k - 1]):
                 return f"comment line {k} (above the statement starting line {stmt_start})"
     if literals:
         unit_text = "\n".join(lines)
@@ -515,11 +558,13 @@ def _merge_repeats(gaps: list[Gap]) -> list[Gap]:
 # --------------------------------------------------------------------------- planner
 
 
-def plan_interview(gaps: list[Gap], budget_min: int = INTERVIEW_BUDGET_MIN) -> tuple[list[Gap], list[Gap]]:
-    """Greedy fill by score. Returns (asked, overflow). Overflow goes to the open-gaps list (R-BURD-01)."""
+def plan_interview(gaps: list[Gap], budget_min: int = INTERVIEW_BUDGET_MIN,
+                   max_questions: int | None = None) -> tuple[list[Gap], list[Gap]]:
+    """Greedy fill by score. Returns (asked, overflow). Overflow goes to the open-gaps list (R-BURD-01).
+    max_questions caps the plan (the 2-minute demo interview asks the top 3)."""
     asked, overflow, used = [], [], 0
     for gap in sorted(gaps, key=lambda x: -x.score):
-        if used + gap.minutes <= budget_min:
+        if used + gap.minutes <= budget_min and (max_questions is None or len(asked) < max_questions):
             asked.append(gap)
             used += gap.minutes
         else:

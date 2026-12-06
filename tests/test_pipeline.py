@@ -51,6 +51,22 @@ def test_interview_fits_budget_and_overflow_goes_to_open_gaps():  # R-BURD-01
     assert len(asked) + len(overflow) == 30 and overflow
 
 
+def test_short_answers_with_a_reason_are_complete():
+    from relay.handover import is_vague
+    for ok in ["Those are award tickets and staff travel; loyalty reports them.",
+               "Agents enter their own email, so we can't reach the passenger.",
+               "Marketing's definition of frequent.", "Finance's break-even is 65%.", "See ticket COM-210."]:
+        assert not is_vague(ok), ok
+    for bad in ["it's just how it works", "not sure", "legacy", "no idea why", "ask Sam", "it was there already"]:
+        assert is_vague(bad), bad
+
+
+def test_demo_interview_is_three_questions(tmp_path):
+    st = Handover(tmp_path).setup(CORPORA / "airline", demo=True)
+    assert len(st["plan"]) == 3 and st["interview_mode"] == "demo"
+    assert st["plan"] == [g["gap_id"] for g in st["gaps"][:3]]
+
+
 def test_vague_answer_gets_one_follow_up_then_partial(h):
     gid = h.state["plan"][0]
     assert h.record_answer(gid, "it's just how it works") == "follow_up"
@@ -165,3 +181,17 @@ def test_python_control_flow_and_tests_are_not_gaps():
     assert _candidates_for_lines(noise, "python") == []
     real = ["if order < 3:", "df = df[df.plan == 'trial']"]
     assert [c[0] for c in _candidates_for_lines(real, "python")] == [1, 2]
+
+
+def test_plain_english_question_finds_the_interview_answer(h):
+    """The demo moment: the successor's words differ from the code's (zero-dollar vs `> 0`, left out vs drops)."""
+    gid = next(g["gap_id"] for g in h.state["gaps"] if "fare_amount > 0" in g["snippet"])
+    h.record_answer(gid, "Those are award tickets and staff travel; loyalty reports them.")
+    ans = h.qa().ask("Why are zero-dollar fares left out of bookings?")
+    assert not ans.escalated and f"interview:{gid}" in ans.sources and "award tickets" in ans.answer
+
+
+def test_number_formats_and_phrasings_match():
+    from relay.qa import tokens
+    assert "20" in tokens("K = 20.0") and "5000" in tokens("at least 5,000 applications")
+    assert "exclude" in tokens("why do we throw out people") and "exclude" in tokens("keeps only rows where")

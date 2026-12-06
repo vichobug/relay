@@ -17,8 +17,24 @@ from relay.gaps import detect_gaps, plan_interview, to_dict
 from relay.ingest import ingest, write_outputs
 from relay.qa import QA, Vault
 
+# a short answer is fine if it carries a reason, an owner, a source or a number
+_REASON = re.compile(r"(?i)\b(because|since|so|so that|per|due|avoid|keep|prevent|only|instead|otherwise|means?|"
+                     r"defin\w*|polic\w*|rules?|law|legal|contract\w*|requir\w*|asked|request\w*|wanted|decid\w*|"
+                     r"agreed|team|finance|marketing|sales|leadership|partner\w*|vendor|client|customer\w*|"
+                     r"regulat\w*|break-?even|limit|cap|budget|standard|convention|industry|benchmark|test(ed)?|"
+                     r"backtest\w*|tuned|validat\w*)\b|\d|\b[A-Z]{2,}-\d+\b")
+DEMO_QUESTIONS = 3          # the 2-minute demo interview
 _VAGUE = re.compile(r"(?i)just how it works|always been|not sure|no idea|don'?t (know|remember)|\bidk\b|ask (someone|\w+ else)")
 SECTIONS = ["purpose", "schedule", "inputs", "steps to run", "how it fails", "how to fix", "who to ask"]
+
+
+def is_vague(answer: str) -> bool:
+    """Needs a follow-up: a dodge ("not sure", "always been like that"), or too short to carry a reason.
+    Short is fine when it names a reason, an owner, a source or a number ("Finance's break-even is 65%")."""
+    words = answer.split()
+    if _VAGUE.search(answer) or len(words) < 3:
+        return True
+    return len(words) < 8 and not _REASON.search(answer)
 
 
 # --------------------------------------------------------------------------- state
@@ -35,14 +51,16 @@ class Handover:
         self.path.write_text(json.dumps(self.state, indent=1))
 
     # ---- step 1-3
-    def setup(self, corpus: Path) -> dict:
+    def setup(self, corpus: Path, demo: bool = False) -> dict:
+        """demo=True plans the short interview: the top DEMO_QUESTIONS gaps, short answers welcome."""
         result = ingest(corpus)
         write_outputs(result, self.out)
         explained: list[dict] = []
         gaps = detect_gaps(result, explained=explained)
-        asked, overflow = plan_interview(gaps)
+        asked, overflow = plan_interview(gaps, max_questions=DEMO_QUESTIONS if demo else None)
         self.state = {
             "corpus": str(corpus),
+            "interview_mode": "demo" if demo else "full",
             "context": result.graph.graph["handover"],
             "skipped": result.skipped,
             "redactions": result.graph.graph["redactions"],
@@ -75,7 +93,7 @@ class Handover:
         """Store an answer. Returns 'complete', 'follow_up' (ask once more) or 'partial' (R-BURD: max 1 follow-up)."""
         entry = self.state["answers"].get(gap_id, {"attempts": []})
         entry["attempts"].append(answer.strip())
-        vague = len(answer.split()) < 6 or bool(_VAGUE.search(answer))
+        vague = is_vague(answer)
         if vague and len(entry["attempts"]) == 1:
             status = "follow_up"
         else:
@@ -97,8 +115,10 @@ class Handover:
         for gid, a in self.state["answers"].items():
             if a["status"] in ("complete", "partial"):
                 g = self.gap(gid)
+                what = next((c.split(":**", 1)[1].strip() for c in g.get("context", [])
+                             if c.startswith("**What it does:**")), "")
                 out.append({"gap_id": gid, "question": g["question"], "answer": a["answer"],
-                            "citation": g["citation"], "status": a["status"]})
+                            "citation": g["citation"], "status": a["status"], "what": what.replace("`", "")})
         return out
 
     def open_gaps(self) -> list[dict]:
