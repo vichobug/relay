@@ -20,7 +20,8 @@ Steps in the app: **Setup** (pick a demo team, paste a public GitHub link or upl
 or *Full · up to 45 min*) → **Interview** (leaver) → **Package** (leaver check + manager sign-off) →
 **Ask Relay** (successor) → **Escalations** (owner). Progress is saved in the browser (IndexedDB).
 
-To deploy, upload `web/site/` to any static host (GitHub Pages, Netlify, Cloudflare Pages).
+Published to GitHub Pages by `.github/workflows/pages.yml` on every push to main (tests must pass first):
+https://vichobug.github.io/relay/
 
 CLI: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q` ·
 Scores: `.venv/bin/python -m eval.score` (see `eval/test_set/README.md`)
