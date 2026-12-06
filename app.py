@@ -1,7 +1,7 @@
 """Relay prototype UI.  Run:  streamlit run app.py
 
 One page per person in the handover:
-  Setup       manager uploads/points at the corpus; ingest + gap detection + interview plan (steps 1-3)
+  Setup       manager picks a demo team, pastes a GitHub link or uploads a zip; ingest + gaps + plan (steps 1-3)
   Interview   leaver answers gap questions (step 4)
   Package     runbooks, decision log, open gaps; leaver review + manager sign-off (steps 5-6)
   Ask Relay   successor Q&A with citations; unanswerable questions escalate (steps 7-8)
@@ -10,15 +10,23 @@ One page per person in the handover:
 from __future__ import annotations
 
 import json
+from collections import Counter
+from datetime import date, timedelta
 from pathlib import Path
 
 import streamlit as st
 
-from relay import llm
+import re
+
+import nbformat
+
+from relay import fetch
 from relay.handover import Handover
+from relay.ingest import redact
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "out"
+REPOS = OUT / "repos"
 
 st.set_page_config(page_title="Relay", page_icon="🔁", layout="wide")
 
@@ -34,11 +42,8 @@ ready = "gaps" in h.state
 with st.sidebar:
     st.title("Relay")
     st.caption("Handover agent and memory vault for data teams")
-    if llm.available():
-        st.success(f"Online · {llm.MODEL}")
-    else:
-        st.warning("Offline mode (dummy API key): rule-based gap checks, extractive answers. "
-                   "Put a real key in `.env` to switch on the LLM.")
+    st.caption("Fully rule-based: no AI calls. Gaps come from code rules, questions from templates, "
+               "answers are quotes from the vault.")
     page = st.radio("Page", ["Setup", "Interview", "Package & sign-off", "Ask Relay", "Escalations"])
     if ready:
         ctx = h.state["context"]
@@ -71,29 +76,127 @@ def source_view(citation: str, chunks: list[dict], context: int = 2) -> str | No
     return None
 
 
+def code_window(corpus: str, citation: str, radius: int | None) -> tuple[str, str, int]:
+    """Code around a citation, read from the corpus on disk and redacted (R-PRIV-01).
+    radius = lines (or notebook cells) each side; None = whole file. Returns (text, language, total units)."""
+    path, ref = citation.rsplit(":", 1)
+    f = Path(corpus) / path
+    lang = "sql" if path.endswith(".sql") else "python"
+    if not f.exists():
+        return "", lang, 0
+    if ref.startswith("cell"):
+        target = int(ref[4:])
+        cells = nbformat.read(f, as_version=4).cells
+        lo, hi = (1, len(cells)) if radius is None else (max(1, target - radius), min(len(cells), target + radius))
+        parts = []
+        for i in range(lo, hi + 1):
+            c = cells[i - 1]
+            tag = "▶ " if i == target else ""
+            src = c.source if c.cell_type == "code" else "\n".join("# " + l for l in c.source.splitlines())
+            parts.append(f"# ── {tag}cell {i} ({c.cell_type}) ──\n{src}")
+        return redact("\n\n".join(parts))[0], lang, len(cells)
+    lines = redact(f.read_text(errors="replace"))[0].splitlines()
+    a, b = (int(x) for x in (ref.split("-") + ref.split("-"))[:2]) if "-" in ref else (int(ref), int(ref))
+    lo, hi = (1, len(lines)) if radius is None else (max(1, a - radius), min(len(lines), b + radius))
+    width = len(str(hi))
+    return "\n".join(f"{n:>{width}}{'▶' if a <= n <= b else ' '} {lines[n - 1]}" for n in range(lo, hi + 1)), \
+        lang, len(lines)
+
+
+_CITE = re.compile(r"`((?:repo|notebooks)/[^`\s]+:(?:\d+|cell\d+))`")
+
+
+def related_citations(g: dict) -> list[str]:
+    """Other places the context points at: merged repeats and same-value matches."""
+    found = list(g.get("meta", {}).get("also_at", []))
+    for line in g.get("context", []):
+        found += _CITE.findall(line)
+    return [c for c in dict.fromkeys(found) if c != g["citation"]]
+
+
 # --------------------------------------------------------------------------- Setup
 if page == "Setup":
     st.header("1 · Setup: ingest and find the gaps")
-    corpora = sorted(d for d in (ROOT / "corpora").iterdir() if (d / "handover.json").exists())
-    meta = {d: json.loads((d / "handover.json").read_text()) for d in corpora}
-    current = h.state.get("corpus", "")
-    corpus = st.selectbox("Which team is handing over?", corpora,
-                          index=next((i for i, d in enumerate(corpora) if str(d) == current), 0),
-                          format_func=lambda d: f"{meta[d].get('team', d.name)} · {meta[d].get('company', '')}")
-    m = meta[corpus]
-    st.caption(f"{m['leaver']} is leaving on {m['last_day']}; {m['successor']} takes over "
-               f"{', '.join(m['workstreams'])}. Relay reads their SQL, scheduled jobs, notebooks, tickets and "
-               f"team chat ({', '.join('#' + c for c in m['slack_channels'])}).")
-    if st.button("Run ingest + gap detection", type="primary"):
-        if ready and h.state.get("answers"):
-            st.info("Starting a new handover replaces the current interview answers and reviews.")
-        with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
-            h.setup(Path(corpus))
-        st.session_state.pop("chat", None)
-        st.rerun()
+    source = st.radio("Where is the leaver's work?", ["Demo team", "GitHub link", "Upload a .zip"], horizontal=True)
+
+    if source == "Demo team":
+        corpora = sorted(d for d in (ROOT / "corpora").iterdir() if (d / "handover.json").exists())
+        corpora += sorted(d for d in REPOS.glob("*") if (d / "handover.json").exists())
+        meta = {d: json.loads((d / "handover.json").read_text()) for d in corpora}
+        current = h.state.get("corpus", "")
+        corpus = st.selectbox("Which team is handing over? (imported repos appear here too)", corpora,
+                              index=next((i for i, d in enumerate(corpora) if str(d) == current), 0),
+                              format_func=lambda d: f"{meta[d].get('team', d.name)} · {meta[d].get('company', '')}")
+        m = meta[corpus]
+        chans = ", ".join("#" + c for c in m.get("slack_channels", []))
+        st.caption(f"{m['leaver']} is leaving on {m['last_day']}; {m['successor']} takes over "
+                   f"{', '.join(m['workstreams'])}. Relay reads their SQL, scheduled jobs, notebooks, docs"
+                   + (f", tickets and team chat ({chans})." if chans else "."))
+        if st.button("Run ingest + gap detection", type="primary"):
+            if ready and h.state.get("answers"):
+                st.info("Starting a new handover replaces the current interview answers and reviews.")
+            with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
+                h.setup(Path(corpus))
+            st.session_state.pop("chat", None)
+            st.rerun()
+
+    else:
+        if source == "GitHub link":
+            url = st.text_input("Public GitHub link (a whole repo, or a folder: open the folder on GitHub and copy its link)",
+                                placeholder="https://github.com/owner/repo/tree/main/folder")
+            if st.button("Fetch repo", disabled=not url.strip()):
+                try:
+                    with st.spinner("Downloading from GitHub…"):
+                        st.session_state.fetched = str(fetch.from_github(url, REPOS))
+                except fetch.FetchError as e:
+                    st.error(str(e))
+        else:
+            up = st.file_uploader("Zip of the repo", type=["zip"])
+            if st.button("Unpack", disabled=up is None):
+                try:
+                    st.session_state.fetched = str(fetch.from_zip(up.getvalue(), up.name, REPOS))
+                except fetch.FetchError as e:
+                    st.error(str(e))
+
+        fetched = st.session_state.get("fetched")
+        if fetched and Path(fetched).exists():
+            d = Path(fetched)
+            files = [p for p in (d / "repo").rglob("*") if p.is_file()]
+            n = {k: sum(p.suffix == k for p in files) for k in (".py", ".ipynb", ".sql")}
+            st.success(f"Got `{d.name}`: {len(files)} files ({n['.py']} Python, {n['.ipynb']} notebooks, "
+                       f"{n['.sql']} SQL).")
+            suggestions = fetch.suggest_workstreams(d)
+            with st.form("handover-form"):
+                st.markdown("**Who is handing over what?**")
+                c1, c2 = st.columns(2)
+                team = c1.text_input("Team", "Data science team")
+                company = c2.text_input("Company / project", d.name.replace("__", " / "))
+                c1, c2, c3, c4 = st.columns(4)
+                leaver = c1.text_input("Leaver")
+                successor = c2.text_input("Successor")
+                manager = c3.text_input("Manager")
+                last_day = c4.date_input("Leaver's last day", date.today() + timedelta(days=14))
+                ws = st.multiselect("Workstreams (folders the leaver owns; '.' = whole repo). One runbook each.",
+                                    suggestions, default=suggestions[:5])
+                go = st.form_submit_button("Run ingest + gap detection", type="primary")
+            if go:
+                missing = [k for k, v in (("leaver", leaver), ("successor", successor), ("manager", manager)) if not v.strip()]
+                if missing or not ws:
+                    st.error("Fill in " + ", ".join(missing + ([] if ws else ["at least one workstream"])) + ".")
+                else:
+                    fetch.write_context(d, team=team, company=company, leaver=leaver.strip(),
+                                        successor=successor.strip(), manager=manager.strip(),
+                                        last_day=last_day.isoformat(), workstreams=ws)
+                    with st.spinner("Parsing artifacts, building the work graph, checking coverage…"):
+                        h.setup(d)
+                    st.session_state.pop("chat", None)
+                    st.session_state.pop("fetched", None)
+                    st.rerun()
 
     if ready:
         s = h.state
+        st.divider()
+        st.markdown(f"**Current handover:** {s['context'].get('team', '')} · {s['context'].get('company', '')}")
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Citable units", len(h.chunks))
         c2.metric("Gaps found", len(s["gaps"]))
@@ -102,21 +205,34 @@ if page == "Setup":
         c5.metric("Secrets redacted", s["redactions"])
 
         st.subheader("Gaps, ranked by risk")
+        if not s["gaps"]:
+            st.write("No unexplained logic found by the current rules.")
         for g in s["gaps"]:
             tag = "in interview" if g["gap_id"] in s["plan"] else "overflow"
             with st.expander(f"{g['gap_id']} · `{g['citation']}` · score {g['score']} · {tag}"):
                 st.code(g["snippet"], language="sql" if g["artifact"].endswith(".sql") else "python")
-                st.write(f"**Why flagged:** {g['why_flagged']}")
-                if g["downstream"]:
-                    st.write("**Downstream:** " + ", ".join(f"`{d}`" for d in g["downstream"]))
-                st.write(f"**Question:** {g['question']}")
+                st.markdown(f"**Question:** {g['question']}")
+                for line in g.get("context", []):
+                    st.markdown(f"- {line}")
+                for i, q in enumerate(g.get("subquestions", []), 1):
+                    st.markdown(f"{i}. {q}")
+                st.caption(f"Why flagged: {g['why_flagged']}")
+
+        expl = s.get("explained", [])
+        if expl:
+            with st.expander(f"Checked and already explained ({len(expl)}): not asked in the interview"):
+                st.dataframe([{"line": x["citation"], "code": x["snippet"], "explained by": x["explained_by"]}
+                              for x in expl], width="stretch")
 
         st.subheader("Skipped files")
         if s["skipped"]:
-            st.table([{"file": x["path"], "reason": x["reason"]} for x in s["skipped"]])
+            reasons = Counter(x["reason"].split(":")[0] for x in s["skipped"])
+            st.table([{"reason": r, "files": n} for r, n in reasons.most_common()])
+            with st.expander(f"All {len(s['skipped'])} skipped files"):
+                st.dataframe([{"file": x["path"], "reason": x["reason"]} for x in s["skipped"]], width="stretch")
         else:
             st.write("None.")
-    else:
+    elif source == "Demo team":
         st.info("No handover yet. Run ingest to start.")
 
 # --------------------------------------------------------------------------- Interview
@@ -139,13 +255,45 @@ elif page == "Interview":
         gid = pending[0]
         g = h.gap(gid)
         st.subheader(f"{gid} · `{g['citation']}`")
-        view = source_view(g["citation"], h.chunks)
-        st.code(view or g["snippet"], language="sql" if g["artifact"].endswith(".sql") else "python")
-        st.markdown(f"**{g['question']}**")
+        nb = g["lines"].startswith("cell")
+        step, start = (1, 1) if nb else (10, 6)
+        rkey = f"radius-{gid}"
+        radius = st.session_state.get(rkey, start)
+        text, lang, total = code_window(s["corpus"], g["citation"], radius)
+        st.code(text or g["snippet"], language=lang, line_numbers=False)
+        unit = "cell" if nb else "lines"
+        c1, c2, c3, c4 = st.columns([1.3, 1.3, 1.2, 4])
+        whole = radius is None
+        if c1.button(f"Show more (+{step} {unit if not nb else 'cell'} each side)", key=f"more-{gid}",
+                     disabled=whole or (total and radius * 2 >= total)):
+            st.session_state[rkey] = (radius or start) + step
+            st.rerun()
+        if c2.button("Show less", key=f"less-{gid}", disabled=not whole and radius <= start):
+            st.session_state[rkey] = start
+            st.rerun()
+        if c3.button("Whole file" if not nb else "Whole notebook", key=f"all-{gid}", disabled=whole):
+            st.session_state[rkey] = None
+            st.rerun()
+        c4.caption(f"Showing {'the whole file' if whole else f'{radius} {unit} each side'} · "
+                   f"{total} {'cells' if nb else 'lines'} in `{g['artifact'].split('/')[-1]}` · ▶ marks the flagged line")
+        others = related_citations(g)
+        if others:
+            with st.expander(f"Other places this value appears ({len(others)})"):
+                for cite in others:
+                    t, l, _ = code_window(s["corpus"], cite, 1 if cite.rsplit(":", 1)[1].startswith("cell") else 4)
+                    st.markdown(f"`{cite}`")
+                    st.code(t or "(file not found)", language=l)
+        st.markdown(f"### {g['question']}")
+        if g.get("context"):
+            with st.container(border=True):
+                st.markdown("\n".join(f"- {line}" for line in g["context"]))
+        subs = g.get("subquestions", [])
+        if subs:
+            st.markdown("**Please cover:**\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(subs, 1)))
         follow = answers.get(gid, {}).get("status") == "follow_up"
         if follow:
-            st.warning("That answer is a bit thin for your successor. Can you say a little more: "
-                       "what would break, and who asked for it?")
+            st.warning("That answer is a bit thin for your successor. Could you add more on: "
+                       + (" / ".join(subs[:2]) if subs else "what would break, and who asked for it?"))
         with st.form(key=f"ans-{gid}-{len(answers.get(gid, {}).get('attempts', []))}", clear_on_submit=True):
             text = st.text_area("Your answer", height=120)
             c1, c2 = st.columns([1, 5])

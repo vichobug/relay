@@ -2,10 +2,8 @@
 
 Vault = ingested chunks + the leaver's interview answers + answers to past escalations.
 Retrieval: BM25 over the vault, then 1-hop graph expansion (an artifact pulls in the interview answers
-about it, and vice versa). Answering:
-  online  - the LLM answers ONLY from retrieved sources, returns cited ids; the citation checker drops any
-            id that was not retrieved (R-GRND-03). No valid citation left -> escalate.
-  offline - extractive: leaver's account if one was retrieved, otherwise the best-matching source line.
+about it, and vice versa). Answering is rule-based and extractive: the leaver's account if one was
+retrieved, otherwise the best-matching source line. Every citation is a retrieved source by construction.
 No source above the relevance threshold -> no answer, escalation record (R-GRND-02).
 Every question is logged to out/qa_log.jsonl (R-LOG-01).
 """
@@ -20,18 +18,15 @@ from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
-from relay import llm
-
 _STOP = set("""a an the is are was were be been of to in on for and or but with at by from as it its this that
 these those what why how when where who which does do did can could should would will not no any there here
 i we you they he she me my our your their about into than then so if""".split())
 
-MIN_COVERAGE = 0.4         # offline: share of the question's content words a source must contain
-MIN_COVERAGE_ONLINE = 0.2  # online: looser gate; the LLM decides answerability and the citation checker verifies
+MIN_COVERAGE = 0.4         # share of the question's content words a source must contain
 TOP_K = 5
 
 
-# tiny query expansion so offline retrieval finds the obvious target; the online LLM does not need it
+# tiny query expansion so keyword retrieval finds the obvious target
 _EXPAND = {"when": ["schedule"], "often": ["schedule"], "time": ["schedule"], "fail": ["retries"],
            "fails": ["retries"], "retry": ["retries"], "source": ["from"], "comes": ["from"]}
 
@@ -75,7 +70,6 @@ class Answer:
     confidence: str          # high | medium | low | ""
     escalated: bool
     retrieved: list[str] = field(default_factory=list)
-    mode: str = "offline"
 
 
 class Vault:
@@ -139,43 +133,6 @@ def best_line(source: Source, question: str) -> str:
     return f"{source.path}:{source.start_line + best}"
 
 
-def check_citations(cited: list[str], retrieved: list[Source]) -> list[str]:
-    """R-GRND-03: keep only citations that resolve to a retrieved source (a line inside it counts)."""
-    ok = []
-    for c in cited:
-        for s in retrieved:
-            if c == s.id:
-                ok.append(c)
-                break
-            m = re.fullmatch(r"(.+):(\d+)", c)
-            if m and s.path == m.group(1) and s.start_line and \
-                    s.start_line <= int(m.group(2)) < s.start_line + len(s.text.splitlines()):
-                ok.append(c)
-                break
-    return list(dict.fromkeys(ok))
-
-
-_ANSWER_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "answerable": {"type": "boolean"},
-        "answer": {"type": "string"},
-        "sources": {"type": "array", "items": {"type": "string"}},
-        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-    },
-    "required": ["answerable", "answer", "sources", "confidence"],
-    "additionalProperties": False,
-}
-
-_SYSTEM = (
-    "You answer a successor's questions about a data team's pipelines using ONLY the numbered sources given. "
-    "Never use general knowledge. Lead with the direct answer in at most 3 sentences. Cite source ids exactly "
-    "as given (you may cite a single line as path:line inside a cited file). Anything from a source labeled "
-    "\"leaver's account\" must be phrased as the leaver's account, not verified fact. If the sources do not "
-    "answer the question, set answerable=false."
-)
-
-
 class QA:
     def __init__(self, vault: Vault, log_path: Path):
         self.vault = vault
@@ -185,14 +142,11 @@ class QA:
         start = time.monotonic()
         q_id = "Q-" + uuid.uuid4().hex[:6]
         hits = self.vault.retrieve(question)
-        online = llm.available()
-        relevant = [s for s, cov in hits if cov >= (MIN_COVERAGE_ONLINE if online else MIN_COVERAGE)]
+        relevant = [s for s, cov in hits if cov >= MIN_COVERAGE]
         retrieved_ids = [s.id for s, _ in hits]
 
         if not relevant:
             ans = Answer(q_id, question, None, [], "", True, retrieved_ids)
-        elif online:
-            ans = self._llm_answer(q_id, question, relevant)
         else:
             ans = self._extractive_answer(q_id, question, relevant)
         ans.retrieved = retrieved_ids
@@ -211,32 +165,13 @@ class QA:
         top = relevant[0]
         cite = best_line(top, question)
         line = top.text.splitlines()[int(cite.rsplit(":", 1)[1]) - top.start_line] if cite != top.id else " — ".join(top.text[:300].splitlines())
-        return Answer(q_id, question, f"Best-matching source line: `{line.strip()}`. Offline mode quotes the source; "
+        return Answer(q_id, question, f"Best-matching source line: `{line.strip()}`. Relay quotes the source; "
                       "it does not interpret it.", [cite], "low", False)
-
-    def _llm_answer(self, q_id: str, question: str, retrieved: list[Source]) -> Answer:
-        blocks = []
-        for s in retrieved:
-            label = f" [{s.label}]" if s.label else ""
-            numbered = s.text
-            if s.start_line and s.kind != "notebook_cell":
-                numbered = "\n".join(f"{s.start_line + i}: {l}" for i, l in enumerate(s.text.splitlines()))
-            blocks.append(f"<source id=\"{s.id}\"{label}>\n{numbered}\n</source>")
-        prompt = "\n\n".join(blocks) + f"\n\nQuestion: {question}"
-        try:
-            out = llm.complete(prompt, system=_SYSTEM, schema=_ANSWER_SCHEMA, effort="low", max_tokens=4000,
-                               purpose="qa_answer")
-        except (llm.LLMUnavailable, llm.LLMRefusal, RuntimeError):
-            return self._extractive_answer(q_id, question, retrieved)
-        valid = check_citations(out["sources"], retrieved)
-        if not out["answerable"] or not valid:
-            return Answer(q_id, question, None, [], "", True, mode="online")
-        return Answer(q_id, question, out["answer"], valid, out["confidence"], False, mode="online")
 
     def _log(self, ans: Answer, latency_ms: int) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         rec = {"q_id": ans.q_id, "question": ans.question, "retrieved": ans.retrieved, "answer": ans.answer,
-               "sources": ans.sources, "confidence": ans.confidence, "mode": ans.mode,
+               "sources": ans.sources, "confidence": ans.confidence,
                "outcome": "escalated" if ans.escalated else "answered", "latency_ms": latency_ms,
                "ts": time.time()}
         with self.log_path.open("a") as f:

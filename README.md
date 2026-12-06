@@ -1,6 +1,6 @@
 # Relay
 
-An AI handover agent and memory vault for data teams (MKTG 4604 prototype).
+A rule-based handover agent and memory vault for data teams (MKTG 4604 prototype).
 When someone leaves, Relay reads their work (SQL, DAGs, notebooks, tickets, Slack), finds the logic nobody
 explained, interviews the leaver only about those gaps, and builds runbooks plus a Q&A vault where every
 answer cites its source.
@@ -9,7 +9,6 @@ answer cites its source.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env            # then put a real ANTHROPIC_API_KEY in .env (optional, see below)
 .venv/bin/streamlit run app.py  # opens http://localhost:8501
 ```
 
@@ -18,15 +17,17 @@ In the app: **Setup** → pick a team → *Run ingest + gap detection*, then **I
 
 CLI only: `.venv/bin/python -m relay.handover corpora/airline` · Tests: `.venv/bin/python -m pytest -q`
 
-## Offline vs online
+## Fully rule-based
 
-| | Offline (dummy key, the default) | Online (real key in `.env`) |
-|---|---|---|
-| Gap detection | rules + coverage check | rules + coverage check + LLM judge and phrasing |
-| Q&A | extractive: quotes the leaver's answer or the best source line | LLM answers only from retrieved sources; citation checker drops invalid ids |
-| Cost | free | API usage, logged per call in `out/llm_calls.jsonl` |
+Relay makes no AI or API calls. Everything is deterministic and free to run:
 
-Both modes escalate when nothing relevant is found, and never answer from general knowledge.
+| Step | How |
+|---|---|
+| Gap detection | regex + AST rules, then a coverage check (comments, docstrings, linked tickets/Slack) |
+| Interview questions | templates in `relay/questions.py` (headline, context, sub-questions) |
+| Q&A | BM25 search + graph links; quotes the leaver's answer or the best source line, always cited |
+
+When nothing relevant is found, Relay says "I don't know" and escalates instead of guessing.
 
 ## Layout
 
@@ -35,8 +36,9 @@ app.py              Streamlit UI (one page per role)
 relay/ingest.py     1  ingest & parse -> work graph, citable chunks, skipped list
 relay/gaps.py       2  gap detector, 3 interview planner
 relay/handover.py   4  interview, 5 package writer, 6 sign-off, 8 escalation queue, state
-relay/qa.py         7  cited Q&A (BM25 + graph expansion + citation checker), Q&A log
-relay/llm.py        every LLM call, logged; offline when the key is a dummy
+relay/qa.py         7  cited Q&A (BM25 + graph expansion, extractive answers), Q&A log
+relay/questions.py  interview question templates
+relay/fetch.py      import a repo from a GitHub link or .zip
 corpora/streaming/  Tempo, a music-streaming app's data science team (churn model, listener features)
 corpora/airline/    Bluefin Airways' commercial analytics team (bookings report, route revenue, loyalty)
 eval/<team>/        demo answer keys + demo questions (Relay code must never read eval/)

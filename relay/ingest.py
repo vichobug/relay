@@ -28,6 +28,11 @@ import sqlglot
 from sqlglot import exp
 
 MAX_BYTES = 1_000_000
+MAX_NOTEBOOK_BYTES = 25_000_000   # notebooks are big because of stored outputs; only the cell sources are kept
+# Accepted inputs: code (.sql, .py, .ipynb) plus tickets/ and slack/ exports. Everything else is skipped and listed.
+CODE_SUFFIXES = {".sql", ".py", ".ipynb"}
+NOISE_DIRS = {"node_modules", "venv", "env", "site-packages", "__pycache__", "build", "dist", "target",
+              "dbt_packages", "dbt_modules", "logs"}
 SQL_DIALECT = "snowflake"
 
 # --------------------------------------------------------------------------- data types
@@ -81,19 +86,31 @@ _SOURCE = re.compile(r"\{\{\s*source\(\s*['\"](\w+)['\"]\s*,\s*['\"](\w+)['\"]\s
 _JINJA_BLOCK = re.compile(r"\{%.*?%\}", re.S)
 
 
+_JINJA_EXPR = re.compile(r"\{\{.*?\}\}", re.S)
+_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.S)
+
+
 def _render_jinja(sql: str) -> str:
+    sql = _JINJA_COMMENT.sub("", sql)
     sql = _REF.sub(lambda m: m.group(1), sql)
     sql = _SOURCE.sub(lambda m: f"{m.group(1)}.{m.group(2)}", sql)
-    return _JINJA_BLOCK.sub("", sql)
+    sql = _JINJA_BLOCK.sub("", sql)
+    return _JINJA_EXPR.sub("jinja_expr", sql)   # any other {{ ... }} becomes a plain identifier
 
 
 def parse_sql(sql: str) -> list[str]:
-    """Return the tables a SQL file reads (CTE names excluded)."""
+    """Return the tables a SQL file reads (CTE names excluded).
+    Real dbt code often uses Jinja that cannot be rendered without dbt; if parsing still fails, fall back
+    to the ref()/source() calls, which is what dbt itself uses for lineage."""
     rendered = _render_jinja(sql)
     try:
         statements = sqlglot.parse(rendered, read=SQL_DIALECT)
     except sqlglot.errors.ParseError:
-        statements = sqlglot.parse(rendered)  # second try with the generic dialect; raises if still bad
+        try:
+            statements = sqlglot.parse(rendered)
+        except sqlglot.errors.ParseError:
+            return sorted({m.group(1) for m in _REF.finditer(sql)} |
+                          {f"{m.group(1)}.{m.group(2)}" for m in _SOURCE.finditer(sql)})
     reads: set[str] = set()
     for stmt in statements:
         if stmt is None:
@@ -179,6 +196,30 @@ def python_units(source: str) -> list[tuple[str, int, int]]:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
 
 
+def module_level_blocks(lines: list[str], units: list[tuple[str, int, int]]) -> list[tuple[int, int]]:
+    """Runs of lines outside every function/class: constants, config, `if __name__ == "__main__":` code.
+    Real scripts keep many decisions here (THRESHOLD = 0.35), so they must be citable too."""
+    inside = {n for _, s, e in units for n in range(s, e + 1)}
+    blocks, start = [], None
+    for n in range(1, len(lines) + 2):
+        out = n <= len(lines) and n not in inside
+        if out and start is None:
+            start = n
+        elif not out and start is not None:
+            blocks.append((start, n - 1))
+            start = None
+    keep = []
+    for s, e in blocks:
+        body = [i for i in range(s, e + 1) if lines[i - 1].strip() and not lines[i - 1].strip().startswith("#")]
+        if body:   # trim blank edges, keep comments above code (they explain it)
+            while not lines[s - 1].strip():
+                s += 1
+            while not lines[e - 1].strip():
+                e -= 1
+            keep.append((s, e))
+    return keep
+
+
 # --------------------------------------------------------------------------- tickets and chat
 
 
@@ -249,10 +290,12 @@ def ingest(root: Path) -> IngestResult:
 
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         rel = path.relative_to(root).as_posix()
-        if rel == "handover.json" or any(part.startswith(".") for part in path.relative_to(root).parts):
+        parts = path.relative_to(root).parts
+        if rel in ("handover.json", "source.json") or any(p.startswith(".") or p in NOISE_DIRS for p in parts):
             continue
-        if path.stat().st_size > MAX_BYTES:
-            skipped.append({"path": rel, "reason": f"larger than {MAX_BYTES // 1000} KB"})
+        limit = MAX_NOTEBOOK_BYTES if path.suffix == ".ipynb" else MAX_BYTES
+        if path.stat().st_size > limit:
+            skipped.append({"path": rel, "reason": f"larger than {limit // 1000} KB"})
             continue
         if _is_binary(path):
             skipped.append({"path": rel, "reason": "binary file"})
@@ -303,8 +346,9 @@ def ingest(root: Path) -> IngestResult:
                     for name, s, e in units:
                         add_chunk(Chunk(f"{rel}:{s}-{e}", rel, "python", s, e, "\n".join(lines[s - 1:e]),
                                         {"name": name}))
-                    if not units:
-                        add_chunk(Chunk(f"{rel}:1-{len(lines)}", rel, "python", 1, len(lines), text, {}))
+                    for s, e in module_level_blocks(lines, units):
+                        add_chunk(Chunk(f"{rel}:{s}-{e}", rel, "python", s, e, "\n".join(lines[s - 1:e]),
+                                        {"name": "(module level)"}))
 
             elif path.suffix == ".ipynb":
                 nb = nbformat.read(path, as_version=4)
@@ -326,7 +370,8 @@ def ingest(root: Path) -> IngestResult:
                     add_chunk(Chunk(m["id"], rel, "message", 0, 0, m["text"],
                                     {"author": m["author"], "date": m["date"], "channel": channel}))
             else:
-                skipped.append({"path": rel, "reason": f"unsupported file type '{path.suffix or 'none'}'"})
+                skipped.append({"path": rel, "reason": f"not accepted ('{path.suffix or 'no extension'}'): "
+                                                       "only .sql, .py, .ipynb, tickets/ and slack/"})
         except (SyntaxError, sqlglot.errors.ParseError, json.JSONDecodeError, nbformat.reader.NotJSONError,
                 UnicodeDecodeError, csv.Error) as e:
             skipped.append({"path": rel, "reason": f"could not parse: {type(e).__name__}: {str(e)[:200]}"})

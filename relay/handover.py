@@ -13,7 +13,6 @@ import re
 import time
 from pathlib import Path
 
-from relay import llm
 from relay.gaps import detect_gaps, plan_interview, to_dict
 from relay.ingest import ingest, write_outputs
 from relay.qa import QA, Vault
@@ -39,15 +38,16 @@ class Handover:
     def setup(self, corpus: Path) -> dict:
         result = ingest(corpus)
         write_outputs(result, self.out)
-        gaps = detect_gaps(result)
+        explained: list[dict] = []
+        gaps = detect_gaps(result, explained=explained)
         asked, overflow = plan_interview(gaps)
         self.state = {
             "corpus": str(corpus),
             "context": result.graph.graph["handover"],
-            "mode": "online" if llm.available() else "offline",
             "skipped": result.skipped,
             "redactions": result.graph.graph["redactions"],
             "gaps": [to_dict(g) for g in gaps],
+            "explained": explained,
             "plan": [g.gap_id for g in asked],
             "overflow": [g.gap_id for g in overflow],
             "answers": {},
@@ -161,6 +161,120 @@ def _model_for(workstream: str, models: list[str]) -> str | None:
     return best[2] if best[0] else None
 
 
+_ENTRY = re.compile(r"""if\s+__name__\s*==\s*['"]__main__['"]|argparse\.ArgumentParser|@click\.command|typer\.Typer""")
+_READS = re.compile(r"""(?:read_(?:csv|parquet|json|excel|sql|table|feather|pickle)|load_dataset|np\.load|joblib\.load|"""
+                    r"""pickle\.load|torch\.load|spark\.read|\bopen)\s*\(\s*(?:f?['"]([^'"]+)['"])?""")
+_SCHEDULE = re.compile(r"(?i)\b(cron|schedule|airflow|prefect|dagster|every (?:day|week|month|monday|night)|nightly|weekly|daily)\b")
+_RUN_HINT = re.compile(r"^\s*(?:\$\s*)?(?:python3?|make|dvc|bash|sh|jupyter|papermill|dbt|poetry run|uv run)\s+\S")
+
+
+def _folder_runbook(ws: str, ctx: dict, chunks: list[dict], answers: list[dict], open_gaps: list[dict]) -> str:
+    """Runbook for a workstream given as a folder of a real repo (Python, notebooks, SQL, docs)."""
+    prefix = "repo" if ws in (".", "") else f"repo/{ws}"
+    mine = [c for c in chunks if c["path"] == prefix or c["path"].startswith(prefix + "/")]
+    files = sorted({c["path"] for c in mine})
+    code_files = [f for f in files if f.endswith((".py", ".ipynb", ".sql"))]
+    title = "the whole repo" if prefix == "repo" else f"`{ws}/`"
+    out = [f"## Runbook: {ws}", f"Covers {title}: {len(code_files)} code files.", ""]
+
+    def line_of(c: dict, i: int) -> str:
+        return f"{c['path']}:cell{c['start_line']}" if c["kind"] == "notebook_cell" else f"{c['path']}:{c['start_line'] + i}"
+
+    def scan(pattern: re.Pattern, kinds: tuple, limit: int) -> list[tuple[str, str]]:
+        hits = []
+        for c in mine:
+            if c["kind"] not in kinds:
+                continue
+            for i, l in enumerate(c["text"].splitlines()):
+                if pattern.search(l):
+                    hits.append((l.strip(), line_of(c, i)))
+                    if len(hits) >= limit:
+                        return hits
+        return hits
+
+    # purpose: the folder's README, else a module docstring
+    out.append("**Purpose**")
+    readme = next((c for c in mine if c["kind"] == "doc" and Path(c["path"]).name.lower().startswith("readme")
+                   and Path(c["path"]).parent.as_posix() == prefix), None) or \
+        next((c for c in mine if c["kind"] == "doc" and Path(c["path"]).name.lower().startswith("readme")), None)
+    para = None
+    if readme:
+        for i, l in enumerate(readme["text"].splitlines()):
+            if l.strip() and not l.lstrip().startswith(("#", "[!", "![", "<", "=", "-", "*")):
+                para = (l.strip(), f"{readme['path']}:{readme['start_line'] + i}")
+                break
+    doc = next(((c["text"].split('"""')[1].strip().splitlines()[0], f"{c['path']}:{c['start_line']}")
+                for c in mine if c["kind"] == "python" and c["text"].lstrip().startswith('"""')
+                and c["text"].split('"""')[1].strip()), None)
+    if para or doc:
+        text, cite = para or doc
+        out.append(f"- {text[:300]} [{cite}]")
+    else:
+        out.append(f"- No README or docstring states the purpose. Ask {ctx['leaver']}. [searched {prefix}/]")
+
+    out.append("\n**Key files**")
+    for f in code_files[:10]:
+        out.append(f"- `{f.removeprefix('repo/')}` [{f}]")
+    if len(code_files) > 10:
+        out.append(f"- …and {len(code_files) - 10} more [searched {prefix}/]")
+
+    out.append("\n**Schedule**")
+    sched = scan(_SCHEDULE, ("dag_task", "dag_header", "python", "doc"), 3)
+    if sched:
+        out += [f"- `{t[:160]}` [{c}]" for t, c in sched]
+    else:
+        out.append(f"- No scheduler or schedule mentioned. Probably run by hand; confirm with {ctx['leaver']}. "
+                   f"[searched {prefix}/]")
+
+    out.append("\n**Inputs (data it reads)**")
+    writes = re.compile(r"""['"][wax]b?\+?['"]|\.to_(?:csv|parquet|pickle)|\.dump\(""")
+    reads = [(t, c) for t, c in scan(_READS, ("python", "notebook_cell", "dag_task"), 60) if not writes.search(t)]
+    seen, shown = set(), 0
+    for t, c in reads:
+        m = _READS.search(t)
+        key = (m.group(1) if m and m.group(1) else t)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f"- `{t[:160]}` [{c}]")
+        shown += 1
+        if shown >= 8:
+            break
+    if not shown:
+        out.append(f"- No file or table reads found in code. [searched {prefix}/]")
+
+    out.append("\n**Steps to run**")
+    runs = scan(_RUN_HINT, ("doc",), 4) + scan(_ENTRY, ("python",), 4)
+    if runs:
+        out += [f"- `{t[:160]}` [{c}]" for t, c in runs[:6]]
+    else:
+        nbs = [f for f in code_files if f.endswith(".ipynb")]
+        if nbs:
+            out += [f"- Run notebook `{f.removeprefix('repo/')}` top to bottom (no other entry point found). [{f}]" for f in nbs[:4]]
+        else:
+            out.append(f"- No entry point found. Ask {ctx['leaver']} how this is run. [searched {prefix}/]")
+
+    out.append("\n**How to fix / logic to know**")
+    in_folder = lambda path: path == prefix or path.startswith(prefix + "/")
+    done = {a["gap_id"] for a in answers if a["status"] == "complete"}
+    any_logic = False
+    for a in answers:
+        if in_folder(a["citation"].rsplit(":", 1)[0]):
+            tag = "leaver's account" + (", partial" if a["status"] == "partial" else "")
+            out.append(f"- `{a['citation']}`: {a['answer']} ({tag}) [interview:{a['gap_id']}] [{a['citation']}]")
+            any_logic = True
+    for g in open_gaps:
+        if in_folder(g["artifact"]) and g["gap_id"] not in done:
+            out.append(f"- OPEN GAP {g['gap_id']}: `{g['snippet']}` is unexplained [{g['citation']}]")
+            any_logic = True
+    if not any_logic:
+        out.append(f"- No flagged logic in this folder. [searched {prefix}/]")
+
+    out.append("\n**Who to ask**")
+    out.append(f"- {ctx['leaver']} until {ctx['last_day']}, then {ctx['manager']} [handover context]")
+    return "\n".join(out)
+
+
 def write_package(state: dict, chunks: list[dict], graph: dict, answers: list[dict], open_gaps: list[dict]) -> dict:
     ctx = state["context"]
     by_model = {c["meta"]["model"]: c for c in chunks if c["kind"] == "sql_model"}
@@ -176,6 +290,9 @@ def write_package(state: dict, chunks: list[dict], graph: dict, answers: list[di
 
     sections: dict[str, str] = {}
     for ws in ctx.get("workstreams", []):
+        if ctx.get("workstream_paths"):
+            sections[f"runbook: {ws}"] = _folder_runbook(ws, ctx, chunks, answers, open_gaps)
+            continue
         model = _model_for(ws, list(by_model))
         if not model:
             sections[f"runbook: {ws}"] = f"## Runbook: {ws}\n\n_No artifact matched this workstream; ask {ctx['leaver']}._"
@@ -270,7 +387,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("out"))
     args = ap.parse_args()
     st = Handover(args.out).setup(args.corpus)
-    print(f"mode: {st['mode']}  gaps: {len(st['gaps'])}  interview: {len(st['plan'])} questions "
+    print(f"gaps: {len(st['gaps'])}  interview: {len(st['plan'])} questions "
           f"({len(st['plan']) * 3} min)  overflow: {len(st['overflow'])}  skipped files: {len(st['skipped'])}")
     print(f"next: streamlit run app.py")
 

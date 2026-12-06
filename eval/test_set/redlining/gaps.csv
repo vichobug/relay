@@ -1,0 +1,2 @@
+id,file,code,what,why
+EXAMPLE-1,src/clean.py,df = df[df.loan_amount < 5_000_000],drops loans of $5M or more,"Jumbo commercial-style loans behave differently from home loans, so the methodology excludes them; the $5M cut-off follows the CFPB's definition."

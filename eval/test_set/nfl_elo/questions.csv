@@ -1,0 +1,3 @@
+id,question,answer,keywords,source_file,source_code,from_gap
+EXAMPLE-Q1,Why are some large loans left out of the analysis?,Loans of $5M or more are dropped because they behave like commercial loans (CFPB definition).,5;commercial,,,EXAMPLE-1
+EXAMPLE-Q2,Which file does the cleaning step read?,It reads data/hmda_2019.csv,hmda_2019.csv,src/clean.py,pd.read_csv('data/hmda_2019.csv'),

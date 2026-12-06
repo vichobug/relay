@@ -1,19 +1,16 @@
-"""Modules 2-8 in offline mode (dummy key). Each test names the spec rule it guards."""
+"""Modules 2-8 (fully rule-based). Each test names the spec rule it guards."""
 from pathlib import Path
 
 import pytest
 
-from relay import llm
 from relay.gaps import INTERVIEW_BUDGET_MIN, Gap, plan_interview
 from relay.handover import Handover
-from relay.qa import Source, check_citations
 
 CORPORA = Path(__file__).parent.parent / "corpora"
 
 
 @pytest.fixture
-def h(tmp_path, monkeypatch):
-    monkeypatch.setattr(llm, "available", lambda: False)  # tests never call the API
+def h(tmp_path):
     ho = Handover(tmp_path)
     ho.setup(CORPORA / "airline")
     return ho
@@ -27,8 +24,7 @@ def test_documented_logic_is_not_flagged(h):
     assert "repo/models/fct_route_revenue.sql:16" in flagged        # 'MIA': nothing explains it
 
 
-def test_both_corpora_run_end_to_end(tmp_path, monkeypatch):  # Goal 1, offline
-    monkeypatch.setattr(llm, "available", lambda: False)
+def test_both_corpora_run_end_to_end(tmp_path):  # Goal 1
     for name in ("streaming", "airline"):
         ho = Handover(tmp_path / name)
         st = ho.setup(CORPORA / name)
@@ -38,7 +34,13 @@ def test_both_corpora_run_end_to_end(tmp_path, monkeypatch):  # Goal 1, offline
 
 def test_every_gap_has_one_question_and_a_citation(h):  # R-BURD-02
     for g in h.state["gaps"]:
-        assert g["question"] and g["snippet"] in g["question"]
+        name = g["artifact"].split("/")[-1]
+        assert g["question"].endswith("?")
+        assert name in g["question"] or g["kind"] == "cli"
+        for lit in g["literals"]:
+            assert lit in g["question"] or lit in g["context"][1]
+        assert [c.split(":**")[0] for c in g["context"][:3]] == ["**Where", "**What it does", "**What Relay checked"]
+        assert 2 <= len(g["subquestions"]) <= 4
         assert g["citation"].startswith(g["artifact"] + ":")
 
 
@@ -76,12 +78,6 @@ def test_escalation_answer_becomes_a_source(h):  # step 8
     assert not ans.escalated and "escalation:Q-1" in ans.sources
 
 
-def test_citation_checker_drops_unretrieved_ids():  # R-GRND-03
-    src = Source("repo/a.sql:1-5", "sql_model", "a\nb\nc\nd\ne", "repo/a.sql", 1)
-    assert check_citations(["repo/a.sql:3", "repo/a.sql:9", "ticket:FAKE", "repo/a.sql:1-5"], [src]) == \
-        ["repo/a.sql:3", "repo/a.sql:1-5"]
-
-
 def test_every_package_bullet_is_cited(h):  # R-GRND-01
     for md in h.package().values():
         for line in md.splitlines():
@@ -102,3 +98,70 @@ def test_not_handed_over_without_leaver_review_and_manager_signoff(h):  # R-HUM-
     assert not h.handed_over()
     h.state["leaver_reviewed"] = True
     assert h.handed_over()
+
+
+# --------------------------------------------------------------------------- question templates
+
+from relay.questions import classify  # noqa: E402
+
+
+@pytest.mark.parametrize("snippet,pattern,lits,kind,subject,cond", [
+    ("WHERE l.origin <> 'MIA'", "filter", ["'MIA'"], "exclusion", "origin", None),
+    ("AND platform IN ('ios', 'web')", "filter", ["'ios'", "'web'"], "allowlist", "platform", None),
+    ("HAVING COUNT(*) >= 3", "filter", ["3"], "range", "COUNT(*)", "`COUNT(*)` is at least `3`"),
+    ("df = df[(df.duration >= 1) & (df.duration <= 60)]", "notebook_filter", ["1", "60"], "analysis", "duration",
+     "`duration` is between `1` and `60`"),
+    ("CASE WHEN x / NULLIF(c.seats, 0) < 0.65 THEN 'low' ELSE 'ok' END", "threshold", ["0.65"], "bucket", "x / seats", None),
+    ("WHERE booked_at >= '2024-01-08'", "filter", ["'2024-01-08'"], "date", "booked_at", None),
+    ("if percentile >= 100:", "filter", ["100"], "branch", "percentile", None),
+    ('label = "max" if plan.percentile >= 100 else "pct"', "filter", ["100"], "branch", "percentile", None),
+    ('filter_string="metrics.rmse < 7",', "notebook_filter", ["7"], "analysis", "rmse", None),
+    ("~df['plan'].isin(['trial'])", "filter", ["'trial'"], "exclusion", "plan", None),
+    ("python train.py --min-auc 0.72", "cli_flag", ["0.72"], "cli", "", None),
+])
+def test_classify_decisions(snippet, pattern, lits, kind, subject, cond):
+    d = classify(snippet, pattern, lits)
+    assert (d.kind, d.subject) == (kind, subject)
+    if cond:
+        assert d.condition() == cond
+
+
+def test_question_context_is_specific(h):
+    g = next(g for g in h.state["gaps"] if "'MIA'" in g["literals"])
+    assert g["question"] == "Why does `fct_route_revenue.sql` line 16 drop every row where `origin` is `'MIA'`?"
+    ctx = "\n".join(g["context"])
+    assert "dbt model `fct_route_revenue`" in ctx and "0 7 * * 1" in ctx      # where + schedule
+    assert "ticket:COM-215" in ctx                                           # what was searched
+    assert any("'MIA'" in q for q in g["subquestions"])
+
+
+def test_template_never_breaks_on_odd_lines():
+    from relay.gaps import Gap
+    from relay.ingest import Chunk, IngestResult
+    import networkx as nx
+    from relay import questions
+    for snippet in ["x = (((", "WHERE", "if a in b:", "", "SELECT 5 > 4"]:
+        g = Gap("G-01", "f.py", "3", snippet, "filter", ["5"], "")
+        questions.build(g, Chunk("f.py:1-5", "f.py", "python", 1, 5, snippet), IngestResult([], nx.DiGraph(), []))
+        assert g.question.endswith("?") and g.context and len(g.subquestions) >= 2
+
+
+def test_docstring_counts_as_explanation():
+    from relay.gaps import _explanation
+    fn = ['def plan(percentile=95):', '    """percentile=100 sizes to the single worst passage."""',
+          '    x = 1', '    y = 2', '    if percentile >= 100:', '        return 0']
+    assert _explanation(fn, 5, "python", ["100"], [], "`plan`") == "comment or docstring in `plan`"
+    other = ['def fmt(plan):', '    a = 1', '    b = 2', '    return "max" if plan.percentile >= 100 else "pct"']
+    docs = [("`plan_for_percentile`", "percentile=100 sizes to the single worst passage.")]
+    assert _explanation(other, 4, "python", ["100"], [], "`fmt`", docs) == "docstring of `plan_for_percentile`"
+    # a docstring that mentions the value but none of the names on the line does not count
+    assert _explanation(other, 4, "python", ["100"], [], "`fmt`", [("`x`", "retries up to 100 times")]) is None
+
+
+def test_python_control_flow_and_tests_are_not_gaps():
+    from relay.gaps import _candidates_for_lines
+    noise = ['if level == "FAIL":', "if args.reps < 1:", "for order in (3, 4, 8, 16):", "chunk = f.read(1 << 20)",
+             "assert len(keys) == 5000", "new = self.path.stat().st_size == 0"]
+    assert _candidates_for_lines(noise, "python") == []
+    real = ["if order < 3:", "df = df[df.plan == 'trial']"]
+    assert [c[0] for c in _candidates_for_lines(real, "python")] == [1, 2]
