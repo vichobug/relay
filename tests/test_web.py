@@ -71,3 +71,39 @@ def test_import_zip_and_notebook_code_view(tmp_path):
     v = json.loads(web.code(st["gaps"][0]["citation"], 1))
     assert v["unit"] == "cells" and [b["mark"] for b in v["blocks"]] == [False, True]
     assert json.loads(web.import_zip(b"not a zip", "x.zip"))["error"]
+
+
+SAMPLES = Path(__file__).parent.parent / "web" / "src" / "samples"
+
+
+def _paste_and_setup(files):
+    info = json.loads(web.import_paste("pasted_code", json.dumps(files)))
+    if "error" in info:
+        return info
+    web.save_context(info["path"], json.dumps({"team": "T", "company": "Live input", "leaver": "L", "successor": "S",
+                                               "manager": "M", "last_day": "2030-01-01",
+                                               "workstreams": info["workstreams"][:5]}))
+    return json.loads(web.setup(info["path"], True))
+
+
+def test_paste_each_sample_runs_end_to_end(tmp_path):
+    _init(tmp_path)
+    for f in sorted(SAMPLES.iterdir()):
+        st = _paste_and_setup([{"name": f.name, "text": f.read_text()}])
+        assert st["ready"] and not st["cant_help"], f.name
+        assert st["metrics"]["units"] > 0
+        for gid in st["plan"]:
+            assert json.loads(web.answer(gid, "Finance asked for it because of the 2023 audit."))["status"] == "complete"
+        assert json.loads(web.package())
+
+
+def test_paste_unsupported_file_says_it_cannot_help(tmp_path):
+    _init(tmp_path)
+    out = _paste_and_setup([{"name": "model.R", "text": "x <- read.csv('a.csv')\nx[x$amt > 5, ]"}])
+    assert out["cant_help"] and "can't help" in out["error"]
+
+
+def test_code_that_does_not_parse_says_it_cannot_help(tmp_path):
+    _init(tmp_path)
+    st = _paste_and_setup([{"name": "notes.py", "text": "Dear team, here are my notes about the churn model.\n"}])
+    assert st["ready"] and st["cant_help"] and "couldn't read it" in st["cant_help"]

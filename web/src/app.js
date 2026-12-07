@@ -100,11 +100,59 @@ function route() {
   window.scrollTo({ top: 0 });
 }
 function hero(eyebrow, title, sub) {
-  return `<div class="hero"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${sub}</p></div>`;
+  setTimeout(wireDecides);
+  return `<div class="hero"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${sub}</p></div>` + decidesHtml(currentRoute());
 }
 function needSetup() {
   return `<div class="card empty"><div class="big">No handover yet</div><p>Pick a team on the Setup step first.</p>
     <a class="btn primary" href="#setup">Go to Setup</a></div>`;
+}
+
+// ---------------------------------------------------------------- who decides
+// Relay has no AI model. Every decision is made by a fixed rule or by a person; each step says which.
+const DECIDES = {
+  setup: [
+    ["person", "Whose work is handed over", "The manager picks the repo or folder and names the leaver, successor and workstreams."],
+    ["rule", "Which files are read", "Only .py, .sql and .ipynb, plus tickets/ and slack/. Every other file is listed under Skipped files with the reason."],
+    ["rule", "Whether a line is a business decision", "Patterns: a hard-coded filter, threshold, constant, default or setting compared against a literal value."],
+    ["rule", "Whether it is already explained", "A nearby comment, docstring, markdown cell or linked ticket must give a reason (\u201cbecause\u201d, an owner, a ticket), not just restate the code."],
+    ["rule", "How risky it is", "A weight per kind of decision plus how many tables and jobs depend on it downstream."],
+    ["rule", "Which ones the leaver is asked", "Highest risk first, about 3 minutes each, up to 45 minutes (demo mode: the top 3)."],
+  ],
+  interview: [
+    ["rule", "How the question is worded", "A template per kind of decision, filled in with the file, line and value."],
+    ["person", "The actual reason", "Only the leaver knows it. Relay never guesses a reason."],
+    ["rule", "Whether the answer is good enough", "Relay asks once more if the answer dodges (\u201cnot sure\u201d), is under 3 words, or is under 8 words without a reason, owner, ticket or number."],
+    ["person", "Leaving it open", "The leaver can say \u201cI don't know\u201d; it goes to the package as an open gap."],
+  ],
+  package: [
+    ["rule", "What each section says", "Filled from cited code lines and the leaver's own words. Nothing is reworded or generated."],
+    ["person", "Whether the facts are right", "The leaver checks them."],
+    ["person", "Whether it ships", "The manager approves each section, or rejects it with a note."],
+  ],
+  ask: [
+    ["rule", "Which source answers", "Keyword search (BM25) over the code, tickets and interview answers. A source must contain at least 40% of the question's words."],
+    ["rule", "What the answer says", "The leaver's interview answer word for word, or a quote of the matching code line. Never a paraphrase."],
+    ["rule", "The confidence label", "High: the leaver's answer plus a second source. Medium: the leaver's answer. Low: only a code quote."],
+    ["rule", "When to say \u201cI don't know\u201d", "No source clears the 40% bar, so Relay escalates instead of guessing."],
+  ],
+  escalations: [
+    ["rule", "Who gets the question", "The leaver until their last day, then the manager."],
+    ["person", "The answer", "Written by that person. From then on it is a citable source like any other."],
+  ],
+};
+function decidesHtml(step) {
+  const rows = DECIDES[step];
+  const n = { rule: rows.filter((r) => r[0] === "rule").length, person: rows.filter((r) => r[0] === "person").length };
+  return `<details class="decides" ${S.decidesOpen === false ? "" : "open"}>
+    <summary><b>Who decides what in this step</b><span class="spacer"></span>
+      <span class="who-tag rule">Rule × ${n.rule}</span><span class="who-tag person">Person × ${n.person}</span><span class="who-tag model">AI model × 0</span></summary>
+    <table>${rows.map(([who, what, how]) => `<tr><td><span class="who-tag ${who}">${who === "rule" ? "Rule" : "Person"}</span></td>
+      <td><b>${what}</b><div class="muted small">${how}</div></td></tr>`).join("")}</table></details>`;
+}
+function wireDecides() {
+  const d = $(".decides");
+  if (d) d.ontoggle = () => { S.decidesOpen = d.open; };
 }
 
 // ---------------------------------------------------------------- code view
@@ -134,7 +182,7 @@ function renderSetup() {
     "Relay reads the leaver's SQL, Python and notebooks, checks every hard-coded decision against comments, docstrings and tickets, and lists the ones nobody explained.") + `
     <div class="card">
       <h2>Where is the leaver's work?</h2>
-      <div class="seg" id="src">${[["demo", "Demo team"], ["github", "GitHub link"], ["zip", "Upload a .zip"]]
+      <div class="seg" id="src">${[["demo", "Demo team"], ["paste", "Type or paste code"], ["github", "GitHub link"], ["zip", "Upload a .zip"]]
         .map(([k, l]) => `<button data-k="${k}" class="${su.source === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <div id="src-body" style="margin-top:16px"></div>
     </div>
@@ -150,7 +198,7 @@ function renderSetup() {
       </div>
     </div>
     <div class="row" style="margin: 6px 0 26px">
-      <button class="btn primary big" id="go" ${su.team && !(su.source !== "demo" && !su.imported?.saved) ? "" : "disabled"}>Find the unexplained decisions</button>
+      <button class="btn primary big" id="go" ${su.team && (su.source === "demo" || (su.source === "paste" ? su.pasteSaved === su.team : su.imported?.saved)) ? "" : "disabled"}>Find the unexplained decisions</button>
       <span class="muted small" id="go-note"></span>
     </div>
     <div id="results"></div>`;
@@ -174,6 +222,7 @@ function renderSource() {
     $$(".team", body).forEach((b) => b.onclick = () => { su.team = b.dataset.p; renderSetup(); });
     return;
   }
+  if (su.source === "paste") return renderPaste(body);
   if (su.imported && !su.imported.error) return renderImportForm(body);
   if (su.source === "github") {
     body.innerHTML = `
@@ -195,6 +244,51 @@ function renderSource() {
     drop.ondragleave = () => drop.classList.remove("over");
     drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); take(e.dataTransfer.files[0]); };
   }
+}
+
+const SAMPLES = [["churn_scoring.py", "Churn scoring (Python)"], ["weekly_revenue.sql", "Weekly revenue (SQL)"],
+  ["inventory_reorder.py", "Inventory reorder (Python)"]];
+function renderPaste(body) {
+  const su = S.setup;
+  if (!su.paste) su.paste = [{ name: "analysis.py", text: "" }];
+  const ready = su.pasteSaved && su.team === su.pasteSaved;
+  body.innerHTML = `
+    <div class="row small"><span class="muted">Start from a sample and change it, or write your own:</span>
+      ${SAMPLES.map(([f, l]) => `<button class="btn small" data-sample="${f}">${l}</button>`).join("")}</div>
+    ${su.paste.map((f, i) => `<div class="paste">
+      <div class="row"><input type="text" class="mono" data-pn="${i}" value="${esc(f.name)}" placeholder="file name, e.g. churn.py" style="flex:1; min-width:180px">
+        ${su.paste.length > 1 ? `<button class="btn ghost small" data-drop="${i}">Remove file</button>` : ""}</div>
+      <textarea class="mono" data-pt="${i}" spellcheck="false" placeholder="Paste or type Python, SQL or notebook JSON here">${esc(f.text)}</textarea>
+    </div>`).join("")}
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="addf">+ Add another file</button><span class="spacer"></span>
+      ${ready ? '<span class="pill ok">saved ✓</span>' : ""}
+      <button class="btn primary" id="usepaste">${ready ? "Save changes" : "Use this code"}</button></div>
+    ${su.pasteStatus ? `<div class="callout ${su.pasteCant ? "bad" : "warn"}">${mdi(su.pasteStatus)}</div>`
+      : '<p class="muted small">Relay reads .py, .sql and .ipynb files. The file name\'s ending tells it which.</p>'}`;
+  const dirty = () => { if (su.pasteSaved) { su.pasteSaved = null; su.team = null; const g = $("#go"); if (g) g.disabled = true; } };
+  $$("[data-pn]", body).forEach((i) => i.oninput = () => { su.paste[+i.dataset.pn].name = i.value; dirty(); });
+  $$("[data-pt]", body).forEach((t) => t.oninput = () => { su.paste[+t.dataset.pt].text = t.value; dirty(); });
+  $$("[data-drop]", body).forEach((b) => b.onclick = () => { su.paste.splice(+b.dataset.drop, 1); dirty(); renderSetup(); });
+  $("#addf").onclick = () => { su.paste.push({ name: "", text: "" }); renderSource(); };
+  $$("[data-sample]", body).forEach((b) => b.onclick = async () => {
+    const f = b.dataset.sample, text = await (await fetch("samples/" + f, { cache: "no-cache" })).text();
+    const blank = su.paste.findIndex((x) => !x.text.trim());
+    if (blank >= 0) su.paste[blank] = { name: f, text }; else su.paste.push({ name: f, text });
+    su.pasteStatus = ""; dirty(); renderSetup();
+  });
+  $("#usepaste").onclick = async () => {
+    const info = await act(() => call("import_paste", "pasted_code", JSON.stringify(su.paste)));
+    if (!info || info.error) {
+      su.pasteStatus = info ? info.error : "Couldn't read that."; su.pasteCant = !!info?.cant_help; renderSetup(); return;
+    }
+    su.pasteStatus = "";
+    const form = { team: "Data science team", company: "Live input", leaver: "The leaver", successor: "The successor",
+      manager: "The manager", last_day: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), workstreams: info.workstreams.slice(0, 5) };
+    await act(() => call("save_context", info.path, JSON.stringify(form)));
+    su.team = su.pasteSaved = info.path; renderSetup();
+    toast("Code saved. Now click “Find the unexplained decisions”.");
+  };
 }
 
 function renderImportForm(body) {
@@ -308,7 +402,7 @@ async function runSetup() {
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Reading the code…';
   const st = await act(() => call("setup", su.team, su.length === "demo"));
   S.chat = []; saveChat(); S.radius = {};
-  if (st) toast(`${st.metrics.gaps} unexplained decisions found · ${st.metrics.plan} go to the interview`);
+  if (st) toast(st.cant_help ? "Relay can't help with this input" : `${st.metrics.gaps} unexplained decisions found · ${st.metrics.plan} go to the interview`);
   renderSetup();
   $("#results")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -317,6 +411,14 @@ function renderResults() {
   const st = S.state, el = $("#results");
   if (!st.ready || !el) return;
   const m = st.metrics, demo = st.mode === "demo";
+  if (st.cant_help) {
+    el.innerHTML = `<hr><div class="callout bad"><b>Relay can't help with this input.</b> ${mdi(st.cant_help.replace(/^Relay can't help with this input\. /, ""))}
+      <br>There is nothing to interview anyone about, so Relay stops here instead of guessing.</div>
+      <div class="card"><details class="plain" open><summary>What Relay did with each file (${st.skipped.total})</summary>
+      <table class="list"><tr><th>File</th><th>Reason</th></tr>${st.skipped.files.map((f) => `<tr><td class="mono">${esc(f.path)}</td><td>${esc(f.reason)}</td></tr>`).join("")}</table>
+      </details></div>`;
+    return;
+  }
   el.innerHTML = `
     <hr>
     <div class="row" style="margin-bottom:12px"><h2 style="font-size:1.25rem">${esc(st.context.company)}</h2><span class="muted">${esc(st.context.team)}</span></div>
@@ -360,7 +462,7 @@ function renderInterview() {
   const st = S.state, v = $("#view");
   const head = hero("Step 2 · Interview the leaver", "Only the questions that matter",
     "Each question points at one line of code. A sentence or two is enough; Relay asks once more if an answer gives no reason.");
-  if (!st.ready) { v.innerHTML = head + needSetup(); return; }
+  if (!st.ready || st.cant_help) { v.innerHTML = head + needSetup(); return; }
   const demo = st.mode === "demo";
   const pending = st.plan.filter((g) => !st.done.includes(g));
   const pct = Math.round(100 * st.done.length / Math.max(1, st.plan.length));

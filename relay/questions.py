@@ -70,6 +70,18 @@ def strip_format_fields(code: str) -> str:
 _RATE = re.compile(r"np\.(?:mean|sum|average|count_nonzero)\(|\)\s*\.(?:mean|sum)\(\s*\)")
 
 
+def _with_arithmetic(code: str, start: int, lhs: str) -> str:
+    """'gross_amount - discount_amount > 5' compares the difference, not just discount_amount."""
+    while True:
+        pre = code[:start].rstrip()
+        if not pre or pre[-1] not in "+-*/" or pre.endswith("**"):
+            return lhs
+        left = _expr_before(pre, len(pre) - 1)
+        if not left or len(left) + len(lhs) > 60:
+            return lhs
+        lhs, start = f"{left} {pre[-1]} {lhs}", pre.rfind(left, 0, len(pre) - 1)
+
+
 def _expr_before(code: str, end: int) -> str:
     """The expression that ends right before position `end`, with balanced brackets:
     'if all(abs((start - p).days) > 182' -> 'abs((start - p).days)'."""
@@ -102,6 +114,9 @@ def _clean_subject(s: str) -> str:
     s = s.strip()
     if "(" in s:
         return s
+    parts = re.split(r"\s([-+*/])\s", s)   # 'oc.gross - oc.discount' -> 'gross - discount'
+    if len(parts) > 1:
+        return " ".join(p if i % 2 else _clean_subject(p) for i, p in enumerate(parts))
     m = re.search(r"\[\s*['\"]([^'\"]+)['\"]\s*\]$", s)
     if m:
         return m.group(1)
@@ -156,7 +171,7 @@ def classify(snippet: str, pattern: str, literals: list[str], meta: dict | None 
     for scope in (code, " ".join(re.findall(r"'([^']*)'|\"([^\"]*)\"", code) and
                                  [a or b for a, b in re.findall(r"'([^']*)'|\"([^\"]*)\"", code)])):
         for m in re.finditer(rf"({_LHS})\s*({_OPS})\s*({_LIT})", scope):
-            comps.append((m.group(1), m.group(2), m.group(3)))
+            comps.append((_with_arithmetic(scope, m.start(1), m.group(1)), m.group(2), m.group(3)))
         for m in re.finditer(rf"({_LIT})\s*({_OPS})\s*({_LHS})", scope):
             comps.append((m.group(3), _FLIP.get(m.group(2), m.group(2)), m.group(1)))
     flagged = [c for c in comps if c[2] in lits] or comps

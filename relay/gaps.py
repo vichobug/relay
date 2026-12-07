@@ -357,7 +357,9 @@ def _explanation(lines: list[str], n: int, kind: str, literals: list[str],
                 return f"comment line {k} (above the statement starting line {stmt_start})"
     if literals:
         unit_text = "\n".join(lines)
-        own_comments = [_strip_comment(l, kind)[1] for i, l in enumerate(lines, 1) if i != n]
+        # a comment elsewhere in the unit must also say why; "# use the last 90 days" only restates the code
+        own_comments = [c for i, l in enumerate(lines, 1) if i != n
+                        for c in [_strip_comment(l, kind)[1]] if _says_why(c)]
         for text in own_comments + (docstrings(unit_text) if kind != "sql" else []):
             if text.strip() and _mentions_all(text, literals):
                 return f"comment or docstring in {own_label or 'the same unit'}"

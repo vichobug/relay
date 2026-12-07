@@ -100,6 +100,29 @@ def import_files(name: str, files_json: str, not_fetched_json: str = "[]") -> st
     return _imported(dest)
 
 
+CODE_EXT = (".py", ".sql", ".ipynb")
+CANT_HELP = ("Relay can't help with this input. It only reads Python (.py), SQL (.sql) and Jupyter notebooks "
+             "(.ipynb), plus tickets and Slack exports that go with them.")
+
+
+def import_paste(name: str, files_json: str) -> str:
+    """Code typed or pasted into the website: [{"name": "churn.py", "text": "..."}, ...]."""
+    files = json.loads(files_json)
+    out = {}
+    for f in files:
+        fn = Path(str(f.get("name", "")).strip()).name
+        text = str(f.get("text", ""))
+        if not fn or not text.strip():
+            continue
+        if Path(fn).suffix.lower() not in CODE_EXT:
+            return _j({"error": f"{CANT_HELP} `{fn}` is not one of those, so Relay won't guess what it means.",
+                       "cant_help": True})
+        out[fn] = text
+    if not out:
+        return _j({"error": "Paste some code and give it a file name ending in .py, .sql or .ipynb."})
+    return import_files(name or "pasted_code", json.dumps(out))
+
+
 def save_context(path: str, form_json: str) -> str:
     f = json.loads(form_json)
     fetch.write_context(Path(path), team=f["team"], company=f["company"], leaver=f["leaver"],
@@ -131,10 +154,24 @@ def state() -> str:
     answers = s["answers"]
     done = [g for g in plan if answers.get(g, {}).get("status") in ("complete", "partial", "skipped")]
     reasons = Counter(x["reason"].split(":")[0] for x in s["skipped"])
+    code_units = sum(c["kind"] not in ("ticket", "message") for c in h.chunks)
+    cant_help = None
+    if not code_units:
+        bad = [Path(x["path"]).name for x in s["skipped"] if x["reason"].startswith("could not parse")]
+        if bad and len(bad) == len(s["skipped"]):
+            names = ", ".join(f"`{n}`" for n in bad[:3]) + (" and others" if len(bad) > 3 else "")
+            cant_help = (f"Relay can't help with this input. {names} {'is' if len(bad) == 1 else 'are'} named like code "
+                         "but Relay couldn't read it as Python, SQL or a notebook, so it can't tell which lines are "
+                         "decisions. It won't guess.")
+        else:
+            why = "; ".join(f"{n} file{'s' if n > 1 else ''}: {r}" for r, n in reasons.most_common(3))
+            cant_help = CANT_HELP + (f" Nothing it could read was found ({why})." if why else
+                                     " Nothing it could read was found.")
     return _j({
         "ready": True,
         "context": s["context"],
         "mode": s.get("interview_mode", "full"),
+        "cant_help": cant_help,
         "metrics": {"units": len(h.chunks), "explained": len(s.get("explained", [])), "gaps": len(s["gaps"]),
                     "plan": len(plan), "overflow": len(s["overflow"]), "redactions": s["redactions"]},
         "gaps": [{**{k: g[k] for k in ("gap_id", "citation", "artifact", "lines", "snippet", "question", "context",

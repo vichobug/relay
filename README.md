@@ -16,9 +16,14 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 python3 -m http.server -d web/site 8000             # open http://localhost:8000
 ```
 
-Steps in the app: **Setup** (pick a demo team, paste a public GitHub link or upload a .zip; choose *Demo · 2 min*
-or *Full · up to 45 min*) → **Interview** (leaver) → **Package** (leaver check + manager sign-off) →
-**Ask Relay** (successor) → **Escalations** (owner). Progress is saved in the browser (IndexedDB).
+Steps in the app: **Setup** (pick a demo team, type or paste code — three unseen samples in `web/src/samples/` load
+with one click and can be edited — paste a public GitHub link, or upload a .zip; choose *Demo · 2 min* or *Full · up to
+45 min*) → **Interview** (leaver) → **Package** (leaver check + manager sign-off) → **Ask Relay** (successor) →
+**Escalations** (owner). Progress is saved in the browser (IndexedDB).
+
+Every step shows **who decides what**: each decision is made by a fixed rule or by a person. Relay has no AI model.
+Input it can't read (e.g. an `.R` file, or a `.py` that isn't Python) gets "Relay can't help with this input" and the
+reason, never a guessed result.
 
 Published to GitHub Pages by `.github/workflows/pages.yml` on every push to main (tests must pass first):
 https://vichobug.github.io/relay/

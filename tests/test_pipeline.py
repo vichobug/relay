@@ -195,3 +195,17 @@ def test_number_formats_and_phrasings_match():
     from relay.qa import tokens
     assert "20" in tokens("K = 20.0") and "5000" in tokens("at least 5,000 applications")
     assert "exclude" in tokens("why do we throw out people") and "exclude" in tokens("keeps only rows where")
+
+
+def test_subject_keeps_arithmetic_on_the_left_side():
+    from relay import questions
+    d = questions.classify("WHERE oc.gross_amount - oc.discount_amount > 5", "filter", ["5"])
+    assert d.subject == "gross_amount - discount_amount"
+
+
+def test_comment_that_only_restates_the_value_is_not_an_explanation():
+    from relay.gaps import _explanation
+    lines = ["# use the last 90 days of demand", "x = 1", "cutoff = today - timedelta(days=90)"]
+    assert _explanation(lines, 3, "python", ["90"], []) is None
+    lines[0] = "# 90 days because finance restates anything older"
+    assert _explanation(lines, 3, "python", ["90"], [])
