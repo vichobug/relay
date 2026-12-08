@@ -87,8 +87,9 @@ function renderChrome() {
       <span class="num">${done[k] && k !== r ? "✓" : i + 1}</span><span class="label">${label}</span>
       ${count[k] ? `<span class="count">${count[k]}</span>` : ""}
     </a>`).join("");
+  $("#who").title = st.ready ? `${st.context.company} · ${st.context.leaver} → ${st.context.successor} · leaves ${st.context.last_day}` : "";
   $("#who").innerHTML = st.ready
-    ? `<b>${esc(st.context.company)}</b><br><span>${esc(st.context.leaver)} → ${esc(st.context.successor)}</span> <span>· leaves ${esc(st.context.last_day)}</span>`
+    ? `<b>${esc(st.context.company.replace(/\s*\(.*\)$/, ""))}</b><span>${esc(st.context.leaver)} → ${esc(st.context.successor)} · leaves ${esc(st.context.last_day)}</span>`
     : "";
 }
 function route() {
@@ -112,42 +113,43 @@ function needSetup() {
 // Relay has no AI model. Every decision is made by a fixed rule or by a person; each step says which.
 const DECIDES = {
   setup: [
-    ["person", "Whose work is handed over", "The manager picks the repo or folder and names the leaver, successor and workstreams."],
-    ["rule", "Which files are read", "Only .py, .sql and .ipynb, plus tickets/ and slack/. Every other file is listed under Skipped files with the reason."],
-    ["rule", "Whether a line is a business decision", "Patterns: a hard-coded filter, threshold, constant, default or setting compared against a literal value."],
-    ["rule", "Whether it is already explained", "A nearby comment, docstring, markdown cell or linked ticket must give a reason (\u201cbecause\u201d, an owner, a ticket), not just restate the code."],
-    ["rule", "How risky it is", "A weight per kind of decision plus how many tables and jobs depend on it downstream."],
-    ["rule", "Which ones the leaver is asked", "Highest risk first, about 3 minutes each, up to 45 minutes (demo mode: the top 3)."],
+    ["person", "Whose work is handed over", "Whose work", "The manager picks the repo or folder and names the leaver, successor and workstreams."],
+    ["rule", "Which files are read", "Files read", "Only .py, .sql and .ipynb, plus tickets/ and slack/. Every other file is listed under Skipped files with the reason."],
+    ["rule", "Whether a line is a business decision", "Is it a decision?", "Patterns: a hard-coded filter, threshold, constant, default or setting compared against a literal value."],
+    ["rule", "Whether it is already explained", "Already explained?", "A nearby comment, docstring, markdown cell or linked ticket must give a reason (\u201cbecause\u201d, an owner, a ticket), not just restate the code."],
+    ["rule", "How risky it is", "Risk", "A weight per kind of decision plus how many tables and jobs depend on it downstream."],
+    ["rule", "Which ones the leaver is asked", "What to ask", "Highest risk first, about 3 minutes each, up to 45 minutes (demo mode: the top 3)."],
   ],
   interview: [
-    ["rule", "How the question is worded", "A template per kind of decision, filled in with the file, line and value."],
-    ["person", "The actual reason", "Only the leaver knows it. Relay never guesses a reason."],
-    ["rule", "Whether the answer is good enough", "Relay asks once more if the answer dodges (\u201cnot sure\u201d), is under 3 words, or is under 8 words without a reason, owner, ticket or number."],
-    ["person", "Leaving it open", "The leaver can say \u201cI don't know\u201d; it goes to the package as an open gap."],
+    ["rule", "How the question is worded", "Question wording", "A template per kind of decision, filled in with the file, line and value."],
+    ["person", "The actual reason", "The reason", "Only the leaver knows it. Relay never guesses a reason."],
+    ["rule", "Whether the answer is good enough", "Good enough?", "Relay asks once more if the answer dodges (\u201cnot sure\u201d), is under 3 words, or is under 8 words without a reason, owner, ticket or number."],
+    ["person", "Leaving it open", "Leave it open", "The leaver can say \u201cI don't know\u201d; it goes to the package as an open gap."],
   ],
   package: [
-    ["rule", "What each section says", "Filled from cited code lines and the leaver's own words. Nothing is reworded or generated."],
-    ["person", "Whether the facts are right", "The leaver checks them."],
-    ["person", "Whether it ships", "The manager approves each section, or rejects it with a note."],
+    ["rule", "What each section says", "Section text", "Filled from cited code lines and the leaver's own words. Nothing is reworded or generated."],
+    ["person", "Whether the facts are right", "Facts right?", "The leaver checks them."],
+    ["person", "Whether it ships", "Ship it?", "The manager approves each section, or rejects it with a note."],
   ],
   ask: [
-    ["rule", "Which source answers", "Keyword search (BM25) over the code, tickets and interview answers. A source must contain at least 40% of the question's words."],
-    ["rule", "What the answer says", "The leaver's interview answer word for word, or a quote of the matching code line. Never a paraphrase."],
-    ["rule", "The confidence label", "High: the leaver's answer plus a second source. Medium: the leaver's answer. Low: only a code quote."],
-    ["rule", "When to say \u201cI don't know\u201d", "No source clears the 40% bar, so Relay escalates instead of guessing."],
+    ["rule", "Which source answers", "Which source", "Keyword search (BM25) over the code, tickets and interview answers. A source must contain at least 40% of the question's words."],
+    ["rule", "What the answer says", "Answer text", "The leaver's interview answer word for word, or a quote of the matching code line. Never a paraphrase."],
+    ["rule", "The confidence label", "Confidence", "High: the leaver's answer plus a second source. Medium: the leaver's answer. Low: only a code quote."],
+    ["rule", "When to say \u201cI don't know\u201d", "\u201cI don't know\u201d", "No source clears the 40% bar, so Relay escalates instead of guessing."],
   ],
   escalations: [
-    ["rule", "Who gets the question", "The leaver until their last day, then the manager."],
-    ["person", "The answer", "Written by that person. From then on it is a citable source like any other."],
+    ["rule", "Who gets the question", "Who gets it", "The leaver until their last day, then the manager."],
+    ["person", "The answer", "The answer", "Written by that person. From then on it is a citable source like any other."],
   ],
 };
 function decidesHtml(step) {
   const rows = DECIDES[step];
-  const n = { rule: rows.filter((r) => r[0] === "rule").length, person: rows.filter((r) => r[0] === "person").length };
-  return `<details class="decides" ${S.decidesOpen === false ? "" : "open"}>
-    <summary><b>Who decides what in this step</b><span class="spacer"></span>
-      <span class="who-tag rule">Rule × ${n.rule}</span><span class="who-tag person">Person × ${n.person}</span><span class="who-tag model">AI model × 0</span></summary>
-    <table>${rows.map(([who, what, how]) => `<tr><td><span class="who-tag ${who}">${who === "rule" ? "Rule" : "Person"}</span></td>
+  return `<details class="decides" ${S.decidesOpen ? "open" : ""}>
+    <summary><span class="d-label">Who decides</span>
+      <span class="d-chips">${rows.map(([who, what, short]) => `<span class="d-chip ${who}" title="${esc(what)}">${short}</span>`).join("")}</span>
+      <span class="d-legend"><i class="dot rule"></i>Rule <i class="dot person"></i>Person <span class="nomodel">AI model: none</span></span>
+      <span class="d-more">Details</span></summary>
+    <table>${rows.map(([who, what, , how]) => `<tr><td><span class="who-tag ${who}">${who === "rule" ? "Rule" : "Person"}</span></td>
       <td><b>${what}</b><div class="muted small">${how}</div></td></tr>`).join("")}</table></details>`;
 }
 function wireDecides() {
@@ -180,6 +182,12 @@ function renderSetup() {
   const v = $("#view");
   v.innerHTML = hero("Step 1 · Setup", "Find what nobody wrote down",
     "Relay reads the leaver's SQL, Python and notebooks, checks every hard-coded decision against comments, docstrings and tickets, and lists the ones nobody explained.") + `
+    <ol class="flow">
+      <li><b>Code in</b><span>SQL, Python, notebooks, tickets</span></li>
+      <li><b>Unexplained decisions</b><span>found and ranked by rules</span></li>
+      <li><b>Short interview</b><span>the leaver explains only those</span></li>
+      <li><b>Cited answers</b><span>for the successor, or \u201cI don't know\u201d</span></li>
+    </ol>
     <div class="card">
       <h2>Where is the leaver's work?</h2>
       <div class="seg" id="src">${[["demo", "Demo team"], ["paste", "Type or paste code"], ["github", "GitHub link"], ["zip", "Upload a .zip"]]
@@ -217,7 +225,7 @@ function renderSource() {
       <button class="team ${su.team === t.path ? "on" : ""}" data-p="${esc(t.path)}">
         <div class="co">${esc(t.company)}${t.kind === "imported" ? '<span class="tag">imported</span>' : ""}</div>
         <div class="tm">${esc(t.team)}</div>
-        <div class="pp">${esc(t.leaver)} → ${esc(t.successor)} · leaves ${esc(t.last_day)}</div>
+        <div class="pp"><span>${esc(t.leaver)} → ${esc(t.successor)}</span> <span>· leaves ${esc(t.last_day)}</span></div>
       </button>`).join("")}</div>`;
     $$(".team", body).forEach((b) => b.onclick = () => { su.team = b.dataset.p; renderSetup(); });
     return;
@@ -443,12 +451,17 @@ function renderResults() {
       ${st.skipped.total ? `<table class="list"><tr><th>Reason</th><th>Files</th></tr>${st.skipped.reasons.map(([r, n]) => `<tr><td>${esc(r)}</td><td>${n}</td></tr>`).join("")}</table>` : '<p class="muted">None.</p>'}
     </details></div>`;
 }
+function riskHtml(score) {
+  const level = score >= 0.7 ? "high" : score >= 0.5 ? "medium" : "low";
+  return `<span class="risk ${level}" title="Risk ${score}: a weight for the kind of decision, plus 0.08 for each table or job that depends on it">
+    <span class="bar"><i style="width:${Math.round(score * 100)}%"></i></span>${level} risk</span>`;
+}
 function gapHtml(g) {
   return `<details class="gap"><summary>
       <span class="pill ${g.in_plan ? "" : "plain"}">${g.gap_id}</span>
       <span class="pill ${g.in_plan ? "warn" : "plain"}">${g.in_plan ? "in interview" : "open gap"}</span>
       <span class="mono muted small">${esc(g.citation)}</span><span class="spacer"></span>
-      <span class="muted small">risk ${g.score}</span>
+      ${riskHtml(g.score)}
       <div class="gap-q">${mdi(g.question)}</div></summary>
     <div class="body">
       <div class="code"><table><tr class="mark"><td>${highlight(g.snippet, g.artifact.endsWith(".sql") ? "sql" : "python")}</td></tr></table></div>
