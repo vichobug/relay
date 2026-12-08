@@ -84,7 +84,7 @@ function renderChrome() {
   const count = { interview: st.ready && left ? `${left} left` : "", escalations: openEsc ? String(openEsc) : "" };
   $("#steps").innerHTML = STEPS.map(([k, label], i) => `
     <a class="step ${k === r ? "active" : ""} ${done[k] ? "done" : ""}" href="#${k}">
-      <span class="num">${done[k] && k !== r ? "✓" : i + 1}</span><span class="label">${label}</span>
+      <span class="num">${done[k] && k !== r ? "✓" : "0" + (i + 1)}</span><span class="label">${label}</span>
       ${count[k] ? `<span class="count">${count[k]}</span>` : ""}
     </a>`).join("");
   $("#who").title = st.ready ? `${st.context.company} · ${st.context.leaver} → ${st.context.successor} · leaves ${st.context.last_day}` : "";
@@ -102,7 +102,9 @@ function route() {
 }
 function hero(eyebrow, title, sub) {
   setTimeout(wireDecides);
-  return `<div class="hero"><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${sub}</p></div>` + decidesHtml(currentRoute());
+  const m = /^Step (\d+) · (.*)$/.exec(eyebrow);
+  const eb = m ? `<span class="n">0${m[1]}</span>${m[2]}` : eyebrow;
+  return `<div class="hero"><div class="eyebrow">${eb}</div><h1>${title}</h1><p>${sub}</p></div>` + decidesHtml(currentRoute());
 }
 function needSetup() {
   return `<div class="card empty"><div class="big">No handover yet</div><p>Pick a team on the Setup step first.</p>
@@ -147,7 +149,7 @@ function decidesHtml(step) {
   return `<details class="decides" ${S.decidesOpen ? "open" : ""}>
     <summary><span class="d-label">Who decides</span>
       <span class="d-chips">${rows.map(([who, what, short]) => `<span class="d-chip ${who}" title="${esc(what)}">${short}</span>`).join("")}</span>
-      <span class="d-legend"><i class="dot rule"></i>Rule <i class="dot person"></i>Person <span class="nomodel">AI model: none</span></span>
+      <span class="d-legend"><i class="dot rule"></i>Rule <i class="dot person"></i>Person <span class="nomodel">No AI model</span></span>
       <span class="d-more">Details</span></summary>
     <table>${rows.map(([who, what, , how]) => `<tr><td><span class="who-tag ${who}">${who === "rule" ? "Rule" : "Person"}</span></td>
       <td><b>${what}</b><div class="muted small">${how}</div></td></tr>`).join("")}</table></details>`;
