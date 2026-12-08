@@ -209,3 +209,26 @@ def test_comment_that_only_restates_the_value_is_not_an_explanation():
     assert _explanation(lines, 3, "python", ["90"], []) is None
     lines[0] = "# 90 days because finance restates anything older"
     assert _explanation(lines, 3, "python", ["90"], [])
+
+
+def _qa(tmp_path, chunks):
+    from relay.qa import QA, Vault
+    return QA(Vault.build(chunks, [], []), tmp_path / "log.jsonl")
+
+
+def test_off_topic_question_sharing_one_word_is_not_answered(tmp_path):
+    qa = _qa(tmp_path, [
+        {"id": "repo/a.py:1-2", "kind": "python", "text": "# would make options look cheap\nx = 1", "path": "repo/a.py", "start_line": 1},
+        {"id": "repo/b.py:1-2", "kind": "python", "text": "y = 2\nz = 3", "path": "repo/b.py", "start_line": 1}])
+    assert qa.ask("How to make pizza").escalated
+
+
+def test_rare_word_picks_the_line_and_file(tmp_path):
+    qa = _qa(tmp_path, [
+        {"id": "repo/src/bt.py:1-3", "kind": "python", "path": "repo/src/bt.py", "start_line": 1,
+         "text": '"""First trading day of each month."""\nidx = spot.index'},
+        {"id": "repo/nb/bt.py:10-11", "kind": "python", "path": "repo/nb/bt.py", "start_line": 10,
+         "text": "for start in days:\n    if all(abs((start - p).days) > 182 for p in picked):"},
+        {"id": "repo/c.py:1-1", "kind": "python", "text": "calendar = 'trading'", "path": "repo/c.py", "start_line": 1}])
+    ans = qa.ask("Why does trading days under 182")
+    assert ans.sources == ["repo/nb/bt.py:11"]

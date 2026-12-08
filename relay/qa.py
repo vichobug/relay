@@ -10,7 +10,9 @@ Every question is logged to out/qa_log.jsonl (R-LOG-01).
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections import Counter
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -106,7 +108,16 @@ class Vault:
     def __init__(self, sources: list[Source]):
         self.sources = sources
         self.by_id = {s.id: s for s in sources}
-        self._bm25 = BM25Okapi([source_tokens(s.text + " " + s.path + " " + s.about) or ["_"] for s in sources])
+        self._index = {s.id: i for i, s in enumerate(sources)}
+        self._toks = [set(source_tokens(s.text + " " + s.path + " " + s.about)) for s in sources]
+        self._bm25 = BM25Okapi([sorted(t) or ["_"] for t in self._toks])
+        self._df = Counter(t for ts in self._toks for t in ts)
+
+    def idf(self, token: str) -> float:
+        """How telling a word is: rare words count more, and a word found nowhere in the vault counts most
+        ("pizza" in a question about an FX repo)."""
+        n, df = len(self.sources), self._df.get(token, 0)
+        return math.log(1 + (n - df + 0.5) / (df + 0.5))
 
     @classmethod
     def build(cls, chunks: list[dict], interview: list[dict], escalations: list[dict]) -> "Vault":
@@ -129,9 +140,20 @@ class Vault:
         scores = self._bm25.get_scores(q)
         qset = set(q)
 
+        weight = {t: self.idf(t) for t in qset}
+        total = sum(weight.values())
+
         def coverage(s: Source) -> float:
-            st = set(source_tokens(s.text + " " + s.path + " " + s.about))
-            return len(qset & st) / len(qset)
+            """Share of the question's words a source contains (the 40% bar). It must also contain at least two
+            of them, or all of them if the question has only one, so one shared word ("make") isn't enough."""
+            hit = qset & self._toks[self._index[s.id]]
+            if len(hit) < min(2, len(qset)):
+                return 0.0
+            return len(hit) / len(qset)
+
+        def telling(s: Source) -> float:
+            """Same, but rare words count more ("182" over "trading"): decides which passing source comes first."""
+            return sum(weight[t] for t in qset & self._toks[self._index[s.id]]) / total
 
         ranked = sorted(range(len(self.sources)), key=lambda i: -scores[i])[:k]
         bm25 = {self.sources[i].id: scores[i] for i in range(len(self.sources))}
@@ -147,10 +169,10 @@ class Vault:
                 if linked:
                     hits.append((other, coverage(other)))
                     ids.add(other.id)
-        return sorted(hits, key=lambda h: (-h[1], -bm25.get(h[0].id, 0)))
+        return sorted(hits, key=lambda h: (-h[1], -telling(h[0]), -bm25.get(h[0].id, 0)))
 
 
-def best_line(source: Source, question: str) -> tuple[str, str]:
+def best_line(source: Source, question: str, idf=None) -> tuple[str, str]:
     """The single line of a source that best matches the question: (citation, line text).
     Notebook cells are cited as a whole cell, but the answer still quotes the best line in it."""
     lines = source.text.splitlines()
@@ -160,7 +182,8 @@ def best_line(source: Source, question: str) -> tuple[str, str]:
         return source.id, " — ".join(source.text[:300].splitlines())
     path_words = set(tokens(source.path))            # file-name words match every line, so they can't pick one
     q = [t for t in query_tokens(question) if t not in path_words] or query_tokens(question)
-    best = max(range(len(lines)), key=lambda i: sum(q.count(t) for t in set(source_tokens(lines[i]))), default=0)
+    w = idf or (lambda t: 1.0)      # rare words ("182") pick the line over common ones ("trading", "day")
+    best = max(range(len(lines)), key=lambda i: sum(q.count(t) * w(t) for t in set(source_tokens(lines[i]))), default=0)
     if not set(q) & set(source_tokens(lines[best])):
         return source.id, " — ".join(source.text[:300].splitlines())
     if source.kind == "notebook_cell" or not source.start_line:
@@ -206,7 +229,7 @@ class QA:
             return Answer(q_id, question, f"{text} ({leaver.label}.)", srcs, "high" if len(relevant) > 1 else "medium",
                           False)
         top = relevant[0]
-        cite, line = best_line(top, question)
+        cite, line = best_line(top, question, self.vault.idf)
         where = cite.split("/", 1)[-1] if "/" in cite else cite
         quote = f"“{line.strip()}”" if top.kind in ("ticket", "message") else f"`{line.strip()}`"
         return Answer(q_id, question, f"Closest match, in `{where}`: {quote}. Relay quotes the source; "

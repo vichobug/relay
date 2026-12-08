@@ -104,6 +104,17 @@ def app_zip() -> None:
     (SITE / "app.zip").write_bytes(buf.getvalue())
 
 
+def cache_bust() -> None:
+    """Stamp style.css and app.js with a content hash in index.html, so a browser never reuses an old copy."""
+    import hashlib
+    index = SITE / "index.html"
+    html = index.read_text()
+    for name in ("style.css", "app.js"):
+        h = hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:10]
+        html = html.replace(f'"{name}"', f'"{name}?v={h}"')
+    index.write_text(html)
+
+
 def main() -> None:
     if SITE.exists():
         shutil.rmtree(SITE)
@@ -118,6 +129,7 @@ def main() -> None:
     app_zip()
     (SITE / "manifest.json").write_text(json.dumps({"pyodide": PYODIDE, "packages": PYODIDE_PACKAGES,
                                                     "wheels": names}, indent=1))
+    cache_bust()
     size = sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file()) / 1e6
     print(f"built {SITE} ({size:.1f} MB)")
 
