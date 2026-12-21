@@ -3,38 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101317">
   <title>Relay · Handovers for data science teams</title>
   <meta name="description" content="Relay reads a leaving data scientist's code, finds the decisions nobody explained, interviews them about just those, and answers the successor's questions with sources.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23E5322D'/><path d='M9 12h11l-3-3M23 20H12l3 3' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%234C8DFF'/><path d='M9 12h13l-4-4M23 20H10l4 4' stroke='%230B1220' stroke-width='2.8' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="vendor/hl-light.css" media="(prefers-color-scheme: light)">
-  <link rel="stylesheet" href="vendor/hl-dark.css" media="(prefers-color-scheme: dark)">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="vendor/hl-dark.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="#setup" aria-label="Relay home">
-        <span class="logo" aria-hidden="true">
-          <svg viewBox="0 0 32 32"><rect width="32" height="32"/><path d="M9 12h11l-3-3M23 20H12l3 3"/></svg>
-        </span>
-        <span class="brand-text"><b>Relay</b><small>Handovers for data science teams</small></span>
-      </a>
-      <nav class="steps" id="steps" aria-label="Steps"></nav>
-      <div class="who" id="who"></div>
-    </div>
-  </header>
+  <aside class="sidebar">
+    <a class="brand" href="#setup" aria-label="Relay home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M9 12h13l-4-4M23 20H10l4 4"/></svg>
+      <b>Relay</b>
+    </a>
+    <div class="who" id="who"></div>
+    <nav class="steps" id="steps" aria-label="Steps"></nav>
+    <p class="side-note">No AI model.<br>Your code stays in this browser.</p>
+  </aside>
 
-  <main id="view" class="view" aria-live="polite">
+  <main id="view" class="view">
     <section class="boot" id="boot">
-      <div class="boot-card">
-        <div class="spinner" aria-hidden="true"></div>
-        <h1>Starting Relay</h1>
-        <p id="boot-status">Loading the rules engine…</p>
-        <p class="muted small">Relay runs entirely in your browser. No code leaves this computer, and no AI is involved.</p>
-      </div>
+      <div class="spinner" aria-hidden="true"></div>
+      <h1>Starting Relay</h1>
+      <p id="boot-status" role="status">Loading the rules engine…</p>
     </section>
   </main>
 

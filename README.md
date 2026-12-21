@@ -16,12 +16,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 python3 -m http.server -d web/site 8000             # open http://localhost:8000
 ```
 
-Steps in the app: **Setup** (pick a demo team, type or paste code — three unseen samples in `web/src/samples/` load
-with one click and can be edited — paste a public GitHub link, or upload a .zip; choose *Demo · 2 min* or *Full · up to
-45 min*) → **Interview** (leaver) → **Package** (leaver check + manager sign-off) → **Ask Relay** (successor) →
-**Escalations** (owner). Progress is saved in the browser (IndexedDB).
+The steps are in the left sidebar, each labelled with the person who does it: **Setup** (manager: pick a demo team,
+paste code or one of three unseen samples from `web/src/samples/`, link a public GitHub repo, or drop a .zip; choose a
+2-minute or an up-to-45-minute interview) → **Interview** (leaver) → **Sign-off** (leaver checks, manager approves) →
+**Ask Relay** (successor) → **Escalations** (leaver, then manager). Progress is saved in the browser (IndexedDB).
 
-Every step shows **who decides what**: each decision is made by a fixed rule or by a person. Relay has no AI model.
+Every step can show **who decides what** ("How decisions are made here"): each decision is made by a fixed rule or by a person. Relay has no AI model.
 Input it can't read (e.g. an `.R` file, or a `.py` that isn't Python) gets "Relay can't help with this input" and the
 reason, never a guessed result.
 
