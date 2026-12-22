@@ -88,9 +88,37 @@ class Handover:
     def gap(self, gap_id: str) -> dict:
         return next(g for g in self.state["gaps"] if g["gap_id"] == gap_id)
 
+    def _reopen_changed(self, before: dict[str, str] | None) -> None:
+        """Sign-off covers the text people saw (R-HUM-01). Sections that changed since then need approval again,
+        and the leaver has to check the facts again."""
+        if before is None:
+            return
+        after = self.package()
+        changed = [k for k in {**before, **after} if before.get(k) != after.get(k)]
+        for k in changed:
+            self.state["review"].pop(k, None)
+        if changed:
+            self.state["leaver_reviewed"] = False
+        self.save()
+
+    def _signed_text(self) -> dict[str, str] | None:
+        """The package as it stands, if anyone has signed any of it yet."""
+        return self.package() if self.state.get("review") or self.state.get("leaver_reviewed") else None
+
     # ---- step 4: interview
+    def edit_answer(self, gap_id: str, answer: str) -> str:
+        """Replace a saved (or skipped) answer. Returns 'complete', or 'partial' if it still gives no reason."""
+        before = self._signed_text()
+        status = "partial" if is_vague(answer) else "complete"
+        self.state["answers"][gap_id] = {"attempts": [answer.strip()], "status": status, "answer": answer.strip(),
+                                         "ts": time.time()}
+        self.save()
+        self._reopen_changed(before)
+        return status
+
     def record_answer(self, gap_id: str, answer: str) -> str:
         """Store an answer. Returns 'complete', 'follow_up' (ask once more) or 'partial' (R-BURD: max 1 follow-up)."""
+        before = self._signed_text()
         entry = self.state["answers"].get(gap_id, {"attempts": []})
         entry["attempts"].append(answer.strip())
         vague = is_vague(answer)
@@ -103,6 +131,7 @@ class Handover:
         entry.update(status=status, answer=text, ts=time.time())
         self.state["answers"][gap_id] = entry
         self.save()
+        self._reopen_changed(before)
         return status
 
     def skip(self, gap_id: str) -> None:

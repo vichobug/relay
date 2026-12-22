@@ -15,7 +15,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const md = (s) => DOMPurify.sanitize(marked.parse(s || ""));
 const mdi = (s) => DOMPurify.sanitize(marked.parseInline(s || ""));
 const tick = () => new Promise((r) => setTimeout(r, 20));
-const fname = (p) => String(p).split("/").pop();
+const cap = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 function call(name, ...args) {
   const r = S.web[name](...args);
@@ -39,6 +39,49 @@ function highlight(text, lang) {
   try { return hljs.highlight(text, { language: lang, ignoreIllegals: true }).value; } catch { return esc(text); }
 }
 function saveChat() { try { sessionStorage.setItem("relay-chat", JSON.stringify(S.chat.slice(-60))); } catch {} }
+
+// ---------------------------------------------------------------- pop-ups: a source, or "are you sure"
+function dialog(title, body, buttons) {
+  const d = $("#dlg");
+  d.innerHTML = `<div class="dlg-head"><h2 id="dlg-t">${title}</h2></div><div class="dlg-body">${body}</div><div class="dlg-foot">${buttons}</div>`;
+  d.onclick = (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close(); };
+  d.showModal();
+  return d;
+}
+function showSource(cite) {
+  const code = /\.(sql|py|ipynb):(\d+(-\d+)?|cell\d+)$/.test(cite);
+  const v = code ? null : call("source", cite);
+  dialog(`<span class="mono">${esc(cite.replace(/^repo\//, ""))}</span>`,
+    code ? codeHtml(call("code", cite, /cell\d+$/.test(cite) ? 0 : 8)) : `<div class="srctext">${esc(v.text || "Relay can't find this source any more.")}</div>`,
+    '<button class="btn" data-close>Close</button>');
+  const mark = $("#dlg .mark"), box = $("#dlg .dlg-body");
+  if (mark) box.scrollTop = mark.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+}
+// The package writes citations as [repo/x.sql:14] or [ticket:AB-1]; show each as a button that opens it.
+const CITE = "(?:[^\\[\\]`\\n]+\\.(?:sql|py|ipynb):(?:\\d+(?:-\\d+)?|cell\\d+)|(?:ticket|interview|escalation|slack):[^\\[\\]`\\n]+)";
+function citedMd(text) {
+  const box = document.createElement("div");
+  box.innerHTML = md(text.replace(new RegExp(`\\[(${CITE})\\]`, "g"), "`$1`"));
+  const whole = new RegExp(`^${CITE}$`);
+  $$(":not(pre) > code", box).forEach((c) => {
+    const cite = c.textContent;
+    if (whole.test(cite)) c.outerHTML = `<button class="cite-link" data-cite="${esc(cite)}">${esc(cite.replace(/^repo\//, ""))}</button>`;
+  });
+  return box.innerHTML;
+}
+function askReset() {
+  const d = dialog("Reset Relay?", "<p>This deletes the current handover, its answers and questions, and any code you added. It can't be undone.</p>",
+    '<button class="btn" data-close>Cancel</button><button class="btn danger" id="reset-yes">Delete everything</button>');
+  $("#reset-yes").onclick = async () => {
+    d.close();
+    await act(() => call("reset"));
+    S.chat = []; saveChat();
+    Object.assign(S, { radius: {}, section: null, rejecting: null, draft: null, editing: null,
+      setup: { source: "demo", team: null, length: "demo", imported: null, ghStatus: "", ghBusy: false, form: null } });
+    if (currentRoute() === "setup") route(); else location.hash = "setup";
+    toast("Relay is empty again");
+  };
+}
 
 // ---------------------------------------------------------------- boot
 async function boot() {
@@ -64,6 +107,7 @@ async function boot() {
     refresh();
     if (S.state.ready) S.setup.length = S.state.mode === "demo" ? "demo" : "full";
     window.addEventListener("hashchange", route);
+    $("#reset").onclick = askReset;
     route();
   } catch (e) {
     console.error(e);
@@ -93,7 +137,7 @@ function renderChrome() {
       ${count[k] ? `<span class="count" title="${count[k]} ${hint[k]}">${count[k]}</span>` : ""}
     </a>`).join("");
   $("#who").innerHTML = ok
-    ? `<b>${esc(st.context.company.replace(/\s*\(.*\)$/, ""))}</b><span>${esc(st.context.leaver)} → ${esc(st.context.successor)}</span><span>Last day ${esc(st.context.last_day)}</span>`
+    ? `<b>${esc(st.context.company.replace(/\s*\(.*\)$/, ""))}</b><span>${esc(cap(st.context.leaver))} → ${esc(st.context.successor)}</span><span>Last day ${esc(st.context.last_day)}</span>`
     : "<span>No handover yet</span>";
   const nav = $("#steps"), here = $(".step.active");      // on a phone the steps scroll sideways
   nav.scrollLeft = here.offsetLeft - nav.offsetLeft - 16;
@@ -246,18 +290,25 @@ function renderPaste(body) {
   const su = S.setup;
   if (!su.paste) su.paste = [{ name: "analysis.py", text: "" }];
   const ready = su.pasteSaved && su.team === su.pasteSaved;
+  su.names = su.names || { leaver: "", successor: "", manager: "" };
   body.innerHTML = `
     ${su.paste.map((f, i) => `<div class="paste">
       <div class="row nowrap"><input type="text" class="mono" data-pn="${i}" aria-label="File name" value="${esc(f.name)}" placeholder="churn.py">
         ${su.paste.length > 1 ? `<button class="btn ghost" data-drop="${i}">Remove</button>` : ""}</div>
       <textarea class="mono" data-pt="${i}" aria-label="Code" spellcheck="false" placeholder="Paste Python, SQL or notebook code">${esc(f.text)}</textarea>
     </div>`).join("")}
+    <div class="form-grid">${[["leaver", "Who is leaving"], ["successor", "Who takes over"], ["manager", "Manager"]].map(([k, l]) =>
+      `<label class="field">${l} (optional)<input type="text" data-nm="${k}" value="${esc(su.names[k])}"></label>`).join("")}</div>
     <div class="row">
       <button class="btn" id="usepaste">${ready ? "Saved" : "Use this code"}</button>
       <button class="btn ghost" id="addf">Add a file</button></div>
     ${su.pasteStatus ? `<div class="note ${su.pasteCant ? "bad" : "warn"}">${mdi(su.pasteStatus)}</div>` : ""}
     <p class="help samples">Or try a sample: ${SAMPLES.map(([f, l]) => `<button class="link" data-sample="${f}">${l}</button>`).join("")}</p>`;
-  const dirty = () => { if (su.pasteSaved) { su.pasteSaved = null; su.team = null; const g = $("#go"); if (g) g.disabled = true; } };
+  const dirty = () => {
+    if (!su.pasteSaved) return;
+    su.pasteSaved = null; su.team = null; $("#go").disabled = true; $("#usepaste").textContent = "Use this code";
+  };
+  $$("[data-nm]", body).forEach((i) => i.oninput = () => { su.names[i.dataset.nm] = i.value; dirty(); });
   $$("[data-pn]", body).forEach((i) => i.oninput = () => { su.paste[+i.dataset.pn].name = i.value; dirty(); });
   $$("[data-pt]", body).forEach((t) => t.oninput = () => { su.paste[+t.dataset.pt].text = t.value; dirty(); });
   $$("[data-drop]", body).forEach((b) => b.onclick = () => { su.paste.splice(+b.dataset.drop, 1); dirty(); renderSetup(); });
@@ -274,8 +325,8 @@ function renderPaste(body) {
       su.pasteStatus = info ? info.error : "Couldn't read that."; su.pasteCant = !!info?.cant_help; renderSetup(); return;
     }
     su.pasteStatus = "";
-    const form = { team: "Data science team", company: "Live input", leaver: "The leaver", successor: "The successor",
-      manager: "The manager", last_day: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), workstreams: info.workstreams.slice(0, 5) };
+    const form = { team: "Data science team", company: "Pasted code", leaver: su.names.leaver.trim() || "the leaver", successor: su.names.successor.trim() || "the successor",
+      manager: su.names.manager.trim() || "the manager", last_day: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), workstreams: info.workstreams.slice(0, 5) };
     await act(() => call("save_context", info.path, JSON.stringify(form)));
     su.team = su.pasteSaved = info.path; renderSetup();
     toast("Code saved");
@@ -391,7 +442,7 @@ async function runSetup() {
   const su = S.setup, btn = $("#go");
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Reading the code…';
   const st = await act(() => call("setup", su.team, su.length === "demo"));
-  S.chat = []; saveChat(); S.radius = {}; S.section = null;
+  S.chat = []; saveChat(); S.radius = {}; S.section = S.editing = S.draft = S.rejecting = null; S.answersOpen = false;
   if (st) su.editing = false;
   renderSetup();
   window.scrollTo({ top: 0 });
@@ -444,15 +495,18 @@ function renderInterview() {
   const st = S.state;
   if (!usable()) { page("Interview", "The leaver explains only the decisions that matter.", "", needSetup()); return; }
   const who = esc(st.context.leaver), pending = st.plan.filter((g) => !st.done.includes(g));
-  const answered = st.done.length ? `<details class="more" ${pending.length ? "" : "open"}><summary>Answered <span class="n">${st.done.length}</span></summary>
+  const answered = st.done.length ? `<details class="more" id="answered" ${pending.length && !S.editing && !S.answersOpen ? "" : "open"}><summary>Answered <span class="n">${st.done.length}</span></summary>
     <div class="rows">${st.done.map((gid) => {
       const a = st.answers[gid], g = st.gaps.find((x) => x.gap_id === gid);
-      return `<div class="qa"><p>${mdi(g.question)}</p><p>${a.status === "skipped" ? '<span class="tag warn">Left open</span>' : esc(a.answer)}
+      if (S.editing === gid) return `<div class="qa"><p id="eq">${mdi(g.question)}</p><textarea id="edit" aria-labelledby="eq">${esc(a.answer)}</textarea>
+        <div class="row"><button class="btn" id="edit-save">Save change</button><button class="btn ghost" id="edit-no">Cancel</button></div></div>`;
+      return `<div class="qa"><p>${mdi(g.question)}</p><button class="link" data-edit="${gid}">${a.status === "skipped" ? "Answer" : "Edit"}</button><p>${a.status === "skipped" ? '<span class="tag warn">Left open</span>' : esc(a.answer)}
         ${a.status === "partial" ? '<span class="tag warn">No reason given</span>' : ""}</p></div>`;
     }).join("")}</div></details>` : "";
   if (!pending.length) {
-    page("Interview complete", st.plan.length ? `${who} has been through every question.` : "There was nothing to ask.",
+    page("Interview complete", st.plan.length ? `${cap(who)} has been through every question.` : "There was nothing to ask.",
       '<a class="btn primary" href="#package">Review and sign off</a>', answered);
+    wireEdits();
     return;
   }
   const g = st.gaps.find((x) => x.gap_id === pending[0]), demo = st.mode === "demo";
@@ -466,7 +520,7 @@ function renderInterview() {
     <div class="split">
       <section class="ask-side">
         <h2 class="question" id="qtext">${mdi(g.question)}</h2>
-        ${followUp ? `<div class="note warn"><b>${esc(st.context.successor)} will need a reason.</b> Who decided this, or why?</div>` : ""}
+        ${followUp ? `<div class="note warn"><b>${esc(cap(st.context.successor))} will need a reason.</b> Who decided this, or why?</div>` : ""}
         <textarea id="ans" aria-labelledby="qtext" placeholder="Why it's this way, and who decided"></textarea>
         <div class="row"><button class="btn primary" id="save">Save answer</button>
           <button class="btn ghost" id="skip">I don't know</button></div>
@@ -499,9 +553,32 @@ function renderInterview() {
   $("#save").onclick = save;
   $("#ans").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save(); };
   $("#skip").onclick = async () => { S.draft = null; await act(() => call("skip", id)); renderInterview(); };
+  wireEdits();
   const mark = $(".code-side .mark"), box = $(".code-side .code");
   if (mark) box.scrollTop = mark.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
-  $("#ans").focus({ preventScroll: true });
+  if (!S.editing) $("#ans").focus({ preventScroll: true });
+}
+function wireEdits() {
+  const list = $("#answered");
+  if (list) list.ontoggle = () => { S.answersOpen = list.open; };
+  $$("[data-edit]").forEach((b) => b.onclick = () => { S.editing = b.dataset.edit; renderInterview(); });
+  const box = $("#edit"), id = S.editing;
+  if (!box) return;
+  const close = () => { S.editing = null; S.answersOpen = true; renderInterview(); $(`[data-edit="${id}"]`)?.focus({ preventScroll: true }); };
+  const save = async () => {
+    const t = box.value.trim(), old = S.state.answers[id].answer;
+    if (!t) { box.focus(); return; }
+    if (t === old) { close(); return; }
+    const signed = S.state.leaver_reviewed || Object.keys(S.state.review).length;
+    const r = await act(() => call("edit_answer", id, t));
+    if (!r) return;
+    close();
+    toast(r.status === "partial" ? "Saved, but it still gives no reason" : signed ? "Saved. The changed sections need sign-off again." : "Answer updated");
+  };
+  $("#edit-save").onclick = save;
+  $("#edit-no").onclick = close;
+  box.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save(); if (e.key === "Escape") close(); };
+  box.focus(); box.setSelectionRange(box.value.length, box.value.length);
 }
 
 // ---------------------------------------------------------------- package
@@ -515,20 +592,20 @@ function renderPackage() {
   if (!keys.includes(S.section)) S.section = keys[0];
   const k = S.section, r = st.review[k] || {}, word = { approved: "Approved", rejected: "Rejected", todo: "To review" };
   page(st.handed_over ? "Handed over" : "Sign-off",
-    st.handed_over ? `${esc(ctx.leaver)} checked the facts and ${esc(ctx.manager)} approved every section.`
-      : `${esc(ctx.leaver)} checks the facts, then ${esc(ctx.manager)} approves each section.`,
+    st.handed_over ? `${esc(cap(ctx.leaver))} checked the facts and ${esc(ctx.manager)} approved every section.`
+      : `${esc(cap(ctx.leaver))} checks the facts, then ${esc(ctx.manager)} approves each section.`,
     `<button class="btn" id="dl">Download</button>${st.handed_over ? '<a class="btn primary" href="#ask">Ask Relay</a>' : ""}`, `
     <div class="docs">
       <div class="docs-nav">
         <nav aria-label="Package sections">${keys.map((x, i) => `<button data-sec="${i}" class="${status(x)}" ${x === k ? 'aria-current="true"' : ""}>
           <i title="${word[status(x)]}"></i><span>${esc(sectionName(x))}</span></button>`).join("")}</nav>
         <div class="signoff">
-          <label class="check"><input type="checkbox" id="lr" ${st.leaver_reviewed ? "checked" : ""}><span>${esc(ctx.leaver)} has checked the facts</span></label>
+          <label class="check"><input type="checkbox" id="lr" ${st.leaver_reviewed ? "checked" : ""}><span>${esc(cap(ctx.leaver))} has checked the facts</span></label>
           <button class="btn" id="appall" ${pending.length ? "" : "disabled"}>${pending.length ? `Approve all ${pending.length}` : "All approved"}</button>
         </div>
       </div>
       <article class="panel doc">
-        <div class="md">${md(pkg[k])}</div>
+        <div class="md">${citedMd(pkg[k])}</div>
         ${r.notes ? `<div class="note ${r.status === "rejected" ? "bad" : ""}">Reviewer note: ${esc(r.notes)}</div>` : ""}
         <div class="review">
           <span class="state ${status(k)}">${word[status(k)]}</span>
@@ -539,6 +616,7 @@ function renderPackage() {
     </div>`);
   const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
   $$("[data-sec]").forEach((b) => b.onclick = () => { S.section = keys[+b.dataset.sec]; S.rejecting = null; renderPackage(); $(`[data-sec="${b.dataset.sec}"]`).focus({ preventScroll: true }); });
+  $$("[data-cite]").forEach((b) => b.onclick = () => showSource(b.dataset.cite));
   $("#lr").onchange = async (e) => { await act(() => call("set_leaver_reviewed", e.target.checked)); renderPackage(); };
   on("#appall", async () => { await act(() => call("approve_all")); renderPackage(); });
   on("#okk", async () => {

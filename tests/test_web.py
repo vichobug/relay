@@ -107,3 +107,50 @@ def test_code_that_does_not_parse_says_it_cannot_help(tmp_path):
     _init(tmp_path)
     st = _paste_and_setup([{"name": "notes.py", "text": "Dear team, here are my notes about the churn model.\n"}])
     assert st["ready"] and st["cant_help"] and "couldn't read it" in st["cant_help"]
+
+
+def test_editing_an_answer_reopens_only_the_sections_it_changed(tmp_path):
+    _init(tmp_path)
+    airline = next(t for t in json.loads(web.teams()) if "Bluefin" in t["company"])
+    st = json.loads(web.setup(airline["path"], True))
+    gid = st["plan"][0]
+    web.answer(gid, "Those are award tikets; loyalty reports them because they earn no revenue.")
+    web.approve_all()
+    web.set_leaver_reviewed(True)
+    assert json.loads(web.state())["handed_over"]
+    assert json.loads(web.edit_answer(gid, "Those are award tickets; loyalty reports them because they earn no revenue."))[
+        "status"] == "complete"
+    st = json.loads(web.state())
+    assert not st["handed_over"] and not st["leaver_reviewed"]
+    assert "decision log" not in st["review"] and "open gaps" in st["review"]     # the open gaps didn't change
+    pkg = "\n".join(json.loads(web.package()).values())
+    assert "award tickets" in pkg and "tikets" not in pkg
+    assert "award tickets" in json.loads(web.source(f"interview:{gid}"))["text"]
+    assert json.loads(web.edit_answer(gid, "not sure"))["status"] == "partial"
+
+
+def test_a_skipped_question_can_be_answered_later(tmp_path):
+    _init(tmp_path)
+    st = json.loads(web.setup(json.loads(web.teams())[0]["path"], True))
+    gid = st["plan"][0]
+    web.skip(gid)
+    web.edit_answer(gid, "Finance asked for it, because refunds are booked elsewhere.")
+    assert json.loads(web.state())["answers"][gid]["status"] == "complete"
+
+
+def test_package_ticket_citations_open(tmp_path):
+    _init(tmp_path)
+    airline = next(t for t in json.loads(web.teams()) if "Bluefin" in t["company"])
+    web.setup(airline["path"], True)
+    assert "Miami" in json.loads(web.source("ticket:COM-230"))["text"]
+    assert json.loads(web.source("ticket:NOPE-1"))["text"] == ""
+
+
+def test_reset_forgets_the_handover_and_added_code(tmp_path):
+    _init(tmp_path)
+    _paste_and_setup([{"name": "a.py", "text": "LIMIT = 45\n"}])
+    web.ask("Why is the limit 45?")
+    web.reset()
+    assert json.loads(web.state()) == {"ready": False}
+    assert json.loads(web.qa_log()) == []
+    assert all(t["kind"] == "demo" for t in json.loads(web.teams()))

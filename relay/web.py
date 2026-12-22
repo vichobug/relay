@@ -258,6 +258,10 @@ def answer(gap_id: str, text: str) -> str:
     return _j({"status": _h().record_answer(gap_id, text)})
 
 
+def edit_answer(gap_id: str, text: str) -> str:
+    return _j({"status": _h().edit_answer(gap_id, text)})
+
+
 def skip(gap_id: str) -> str:
     _h().skip(gap_id)
     return "ok"
@@ -288,6 +292,23 @@ def set_leaver_reviewed(value: bool) -> str:
     return "ok"
 
 
+def _view(h: Handover, s: str, chunks: list[dict]) -> dict | None:
+    """What a citation points to: an interview answer, an escalation answer, a ticket, a message or code."""
+    if s.startswith("interview:"):
+        a = next((x for x in h.interview_answers() if f"interview:{x['gap_id']}" == s), None)
+        return a and {"title": s, "text": f"Q: {a['question']}\nA: {a['answer']}"}
+    if s.startswith("escalation:"):
+        e = next((x for x in h.state.get("escalations", []) if f"escalation:{x['q_id']}" == s), None)
+        return e and {"title": s, "text": f"Q: {e['question']}\nA: {e['answer']}"}
+    return _source_view(s, chunks)
+
+
+def source(citation: str) -> str:
+    """The ticket, message or answer behind a citation in the package (code citations use code())."""
+    h = _h()
+    return _j(_view(h, citation, h.chunks) or {"title": citation, "text": ""})
+
+
 def ask(question: str) -> str:
     h = _h()
     ans = h.qa().ask(question)
@@ -295,20 +316,7 @@ def ask(question: str) -> str:
         rec = h.escalate(ans.q_id, question)
         return _j({"escalated": True, "q_id": ans.q_id, "routed_to": rec["routed_to"]})
     chunks = h.chunks
-    views = []
-    for s in ans.sources:
-        if s.startswith("interview:"):
-            a = next((x for x in h.interview_answers() if f"interview:{x['gap_id']}" == s), None)
-            if a:
-                views.append({"title": s, "text": f"Q: {a['question']}\nA: {a['answer']}"})
-        elif s.startswith("escalation:"):
-            e = next((x for x in h.state.get("escalations", []) if f"escalation:{x['q_id']}" == s), None)
-            if e:
-                views.append({"title": s, "text": f"Q: {e['question']}\nA: {e['answer']}"})
-        else:
-            v = _source_view(s, chunks)
-            if v:
-                views.append(v)
+    views = [v for v in (_view(h, s, chunks) for s in ans.sources) if v]
     return _j({"escalated": False, "answer": ans.answer, "confidence": ans.confidence, "sources": ans.sources,
                "views": views})
 
@@ -325,7 +333,9 @@ def qa_log() -> str:
 
 
 def reset() -> str:
+    """Forget everything: the handover, its answers and question log, and any code that was brought in."""
     import shutil
-    shutil.rmtree(DATA / "out", ignore_errors=True)
-    (DATA / "out").mkdir(parents=True, exist_ok=True)
+    for d in ("out", "repos"):
+        shutil.rmtree(DATA / d, ignore_errors=True)
+        (DATA / d).mkdir(parents=True, exist_ok=True)
     return "ok"

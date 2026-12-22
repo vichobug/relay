@@ -22,7 +22,8 @@
     </a>
     <div class="who" id="who"></div>
     <nav class="steps" id="steps" aria-label="Steps"></nav>
-    <p class="side-note">No AI model.<br>Your code stays in this browser.</p>
+    <div class="side-note"><p>No AI model.<br>Your code stays in this browser.</p>
+      <button class="link" id="reset">Reset Relay</button></div>
   </aside>
 
   <main id="view" class="view">
@@ -33,6 +34,7 @@
     </section>
   </main>
 
+  <dialog id="dlg" aria-labelledby="dlg-t"></dialog>
   <div class="toast" id="toast" role="status"></div>
 
   <script src="vendor/marked.min.js"></script>
